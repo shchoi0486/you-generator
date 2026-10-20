@@ -1,4 +1,6 @@
 import React from 'react';
+import TravelClipSection, { type TravelClipSectionHandle } from './TravelClipSection';
+import FootageSourcePanel from './FootageSourcePanel';
 import { 
   Sparkles, 
   RefreshCw, 
@@ -67,6 +69,12 @@ interface Step4VisualProps {
   setClipTrims: React.Dispatch<React.SetStateAction<Record<number, Record<string, { in: number; out: number | null }>>>>;
   extraMedia: Record<number, StockVideo[]>;
   setExtraMedia: React.Dispatch<React.SetStateAction<Record<number, StockVideo[]>>>;
+  /** 현재 카테고리 — 쇼핑 쇼츠면 푸티지 소스 패널을 띄운다 */
+  templateId?: string;
+  /** URL에서 가져온 숙소 사진 풀 (서버 /assets URL). 장면 사진 바꾸기용 */
+  travelPool?: Array<{ url: string; alt?: string }>;
+  /** 제작설정 미디어 맞춤 (fit / fill / crop). 여행 무료 클립에 전달 */
+  mediaFit?: string;
 }
 
 /** 클립당 최소 길이(초). 씬 길이를 이 값보다 짧게 쪼갤 수 없음 */
@@ -104,8 +112,27 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
   clipTrims,
   setClipTrims,
   extraMedia,
-  setExtraMedia
+  setExtraMedia,
+  templateId,
+  travelPool,
+  mediaFit,
 }) => {
+  const isShop = templateId === 'shop_short';
+  // 여행은 올린 숙소 사진 → 영상 클립이 주 흐름이라
+  // AI 생성·웹 검색·스톡 섹션과 헤더 버튼을 숨긴다.
+  const isTravel = templateId === 'travel_short';
+  // 여행: 사진별 i2v 프롬프트 생성은 섹션이 하고, 트리거·상태만 공통 버튼으로 끌어올린다.
+  const clipRef = React.useRef<TravelClipSectionHandle>(null);
+  const [clipPlan, setClipPlan] = React.useState<
+    { busy: boolean; count: number; source: string | null; canAi: boolean; building: boolean }>(
+    { busy: false, count: 0, source: null, canAi: false, building: false });
+  const handleClipPlan = React.useCallback(
+    (s: { busy: boolean; count: number; source: string | null; canAi: boolean; building: boolean }) =>
+      setClipPlan(s), []);
+  const hasTravelPhotos = React.useMemo(
+    () => Object.values(extraMedia).some((list) => (list || []).some(
+      (x) => (x.source || '') === 'upload' && (x.kind || 'image') === 'image')),
+    [extraMedia]);
   const [fetchingStock, setFetchingStock] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const rowRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
@@ -142,6 +169,14 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
   const [refineError, setRefineError] = React.useState<string | null>(null);
 
   const fullUrl = (u: string) => assetUrl(u);
+
+  // 확대 모달 실패 상태. http/blob/data는 그대로, 상대경로만 assetUrl로.
+  const [zoomFailed, setZoomFailed] = React.useState(false);
+  React.useEffect(() => { setZoomFailed(false); }, [zoomedImage]);
+  const zoomSrc = !zoomedImage ? ''
+    : /^((https?:|blob:|data:))/i.test(zoomedImage) ? zoomedImage : assetUrl(zoomedImage);
+  const zoomIsVideo = zoomKind === 'video'
+    || (zoomedImage ? /\.(mp4|webm|mov)(\?|$)/i.test(zoomedImage) : false);
 
   const fetchStockFor = async (idx: number, silent: boolean = false, force: boolean = false) => {
     const scene = content.scenes[idx];
@@ -273,6 +308,12 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
 
   const stockItems = (extraMedia[activeSceneIndex] || []).filter((m) => (m.source || 'stock') !== 'upload');
   const uploadItems = (extraMedia[activeSceneIndex] || []).filter((m) => (m.source || 'stock') === 'upload');
+  // 만든 클립(kind video + image_index 있음)은 내 파일이 아니라 별도 그룹으로.
+  // 내 파일에는 사용자가 직접 올린 것만 둔다.
+  const isGeneratedClip = (m: StockVideo) =>
+    m.kind === 'video' && (m.image_index ?? -1) >= 0;
+  const userFiles = uploadItems.filter((m) => !isGeneratedClip(m));
+  const generatedClips = uploadItems.filter(isGeneratedClip);
 
   const sceneDurationFor = (idx: number): number => {
     try {
@@ -306,8 +347,40 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
     return urls.some((u) => isVideoUrl(u)) ? 1.5 : 2.5;
   };
 
-  const moveClip = (idx: number, url: string, dir: -1 | 1) => {
-    setSelectedVisuals((prev) => {
+  // 풀 트레이 드래그 스크롤 (마우스: 직접 구현, 터치: 네이티브).
+  // 이미지 위에서 눌러 끌어도 스크롤되고, 6px 이상 끌면 클릭(바꾸기) 취소.
+  const poolDrag = React.useRef<{ x: number; sl: number; moved: boolean } | null>(null);
+  const poolDragHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      // 캡처는 움직임 확정 후에 (바로 캡처하면 단순 클릭이 버튼에 안 간다)
+      poolDrag.current = { x: e.clientX, sl: e.currentTarget.scrollLeft, moved: false };
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = poolDrag.current;
+      if (!d || e.pointerType !== 'mouse') return;
+      const dx = e.clientX - d.x;
+      if (!d.moved && Math.abs(dx) > 6) {
+        d.moved = true;
+        try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* 무시 */ }
+      }
+      if (d.moved) e.currentTarget.scrollLeft = d.sl - dx;
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch { /* 무시 */ }
+      // moved는 클릭 판정 후 지운다 (pointerup 직후 click이 온다)
+    },
+    onPointerCancel: () => { poolDrag.current = null; },
+    onClickCapture: (e: React.MouseEvent<HTMLDivElement>) => {
+      if (poolDrag.current?.moved) {
+        e.stopPropagation();
+        e.preventDefault();
+        poolDrag.current = null;
+      }
+    },
+  };
+
+  const moveClip = (idx: number, url: string, dir: -1 | 1) => {    setSelectedVisuals((prev) => {
       const current = prev[idx] || [];
       const pos = current.indexOf(url);
       const next = pos + dir;
@@ -316,6 +389,76 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
       [arr[pos], arr[next]] = [arr[next], arr[pos]];
       return { ...prev, [idx]: arr };
     });
+  };
+
+  // 가져온 사진 풀 → 이 장면 사진 바꾸기 (URL이 업로드와 달라져서
+  // 같은 사진인지 비교가 안 되니, 장면별 사용 기록을 따로 둔다)
+  const [poolBusy, setPoolBusy] = React.useState(false);
+  const [poolUsed, setPoolUsed] = React.useState<Record<number, { pool: string; asset: string }>>({});
+  const swapPoolPhoto = async (p: { url: string; alt?: string }) => {
+    if (poolBusy) return;
+    const used = poolUsed[activeSceneIndex];
+    if (used && used.pool === p.url) {
+      // 같은 풀 사진을 다시 누르면 해제 (카드 토글과 동일)
+      setSelectedVisuals((prev) => ({
+        ...prev,
+        [activeSceneIndex]: (prev[activeSceneIndex] || []).filter((u) => u !== used.asset),
+      }));
+      setExtraMedia((prev) => ({
+        ...prev,
+        [activeSceneIndex]: (prev[activeSceneIndex] || []).filter((m) => m.url !== used.asset),
+      }));
+      setPoolUsed((prev) => {
+        const next = { ...prev };
+        delete next[activeSceneIndex];
+        return next;
+      });
+      return;
+    }
+    setPoolBusy(true);
+    try {
+      const blob = await (await fetch(fullUrl(p.url))).blob();
+      const okImg = blob.type.startsWith('image/')
+        || /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(p.url);
+      if (!okImg || blob.size < 2000) throw new Error('사진을 내려받지 못했습니다.');
+      const f = new File([blob], `pool_${Date.now()}.jpg`,
+                         { type: blob.type || 'image/jpeg' });
+      const data = await api.uploadAsset(f);
+      const item: StockVideo = {
+        url: data.url, path: data.path, preview: data.url,
+        kind: 'image', source: 'upload',
+      };
+      // 이 장면의 직접 올린 '사진'만 교체 (만든 클립·영상은 유지).
+      // 사진 1장 → 1장이라 씬 길이는 그대로다.
+      setExtraMedia((prev) => {
+        const list = prev[activeSceneIndex] || [];
+        const kept = list.filter((m) => !(
+          (m.source || '') === 'upload' && (m.kind || 'image') === 'image'
+          && !isGeneratedClip(m)));
+        return { ...prev, [activeSceneIndex]: [...kept, item] };
+      });
+      setSelectedVisuals((prev) => {
+        const list = prev[activeSceneIndex] || [];
+        const tray = extraMedia[activeSceneIndex] || [];
+        // 영상 + 직접 올린 게 아닌 사진(스톡 등)은 유지, 올린 사진만 교체
+        const keep = list.filter((u) => {
+          if (isVideoUrl(u)) return true;
+          const hit = tray.find((m) => m.url === u);
+          return !hit || (hit.source || '') !== 'upload';
+        });
+        return { ...prev, [activeSceneIndex]: [...keep, data.url] };
+      });
+      setPoolUsed((prev) => ({
+        ...prev, [activeSceneIndex]: { pool: p.url, asset: data.url },
+      }));
+    } catch (e) {
+      const msg = (e as Error).message || '';
+      alert(`사진 바꾸기 실패: ${/failed to fetch/i.test(msg)
+        ? '서버에 연결할 수 없습니다. 백엔드가 켜져 있는지 확인하세요.'
+        : msg}`);
+    } finally {
+      setPoolBusy(false);
+    }
   };
 
   const renderExtraCard = (item: StockVideo) => {
@@ -520,6 +663,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                 </button>
               </div>
             )}
+            {(!isTravel) && (
             <div className="flex items-center gap-2 mr-2">
                   <select 
                     value={selectedAiModel}
@@ -536,10 +680,11 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     <option value="zimage">Z-Image (CUDA GPU 필요)</option>
                   </select>
                 </div>
+            )}
 
                 {/* 소스별 전체 수집 아이콘 버튼 (각 버튼에 진행률 표시, 화면 가리지 않음) */}
                 <div className="flex items-center gap-1.5">
-                  <button
+                  {!isTravel && (<button
                     onClick={() => fetchAllByType('ai', true)}
                     title="모든 장면 AI 이미지 새로 생성"
                     className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-bold transition-all border border-indigo-200 text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50 bg-white whitespace-nowrap"
@@ -548,9 +693,9 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     AI {(activeTask === 'ai' || activeTask === 'all') && isGeneratingAll && generationProgress.total > 0
                       ? `${Math.round((generationProgress.current / generationProgress.total) * 100)}%`
                       : ''}
-                  </button>
+                  </button>)}
 
-                  <button
+                  {!isTravel && (<button
                     onClick={() => fetchAllByType('search', true)}
                     title="모든 장면 웹 이미지 새로 검색"
                     className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-bold transition-all border border-sky-200 text-sky-600 hover:border-sky-300 hover:bg-sky-50 bg-white whitespace-nowrap"
@@ -559,9 +704,9 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     이미지 {(activeTask === 'search' || activeTask === 'all') && isGeneratingAll && generationProgress.total > 0
                       ? `${Math.round((generationProgress.current / generationProgress.total) * 100)}%`
                       : ''}
-                  </button>
+                  </button>)}
 
-                  <button
+                  {!isTravel && (<button
                     onClick={fetchStock}
                     disabled={fetchingStock}
                     title="모든 장면 스톡 비디오 새로 검색"
@@ -573,7 +718,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                       : ((activeTask === 'stock' || activeTask === 'all') && isGeneratingAll && generationProgress.total > 0)
                         ? `${Math.round((generationProgress.current / generationProgress.total) * 100)}%`
                         : ''}
-                  </button>
+                  </button>)}
 
                   <label
                     title="직접 찍은 영상/사진을 현재 장면에 넣기"
@@ -854,6 +999,34 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                       <Sparkles size={14} />
                       대본 다듬기
                     </button>
+                    {isTravel && hasTravelPhotos && (
+                      <>
+                        <button
+                          onClick={() => clipRef.current?.makePrompts()}
+                          disabled={clipPlan.busy || clipPlan.building}
+                          title="사진마다 다른 영상(i2v) 프롬프트를 만듭니다 (과금 없음). 장면별 카드에서 확인·수정하세요."
+                          className="flex items-center gap-2 px-2 py-0.5 rounded-xl text-[10px] font-black transition-all border border-teal-200 text-teal-600 hover:bg-teal-50 bg-white whitespace-nowrap shadow-sm active:scale-95 disabled:opacity-40"
+                        >
+                          {clipPlan.busy
+                            ? <RefreshCw size={14} className="animate-spin" />
+                            : <Sparkles size={14} />}
+                          {clipPlan.count > 0 ? 'AI 영상 프롬프트 다시 만들기' : 'AI 영상 프롬프트 만들기'}
+                        </button>
+                        <button
+                          onClick={() => clipRef.current?.buildAi()}
+                          disabled={clipPlan.busy || clipPlan.building || !clipPlan.canAi}
+                          title={clipPlan.canAi
+                            ? '모든 장면을 AI 영상(i2v)으로 생성합니다 (과금). 한 장면만 바꾸려면 그 장면 카드의 버튼을 쓰세요.'
+                            : '쓸 수 있는 AI 영상 모델이 없습니다 (키 필요)'}
+                          className="flex items-center gap-2 px-2 py-0.5 rounded-xl text-[10px] font-black transition-all border border-amber-200 text-amber-600 hover:bg-amber-50 bg-white whitespace-nowrap shadow-sm active:scale-95 disabled:opacity-40"
+                        >
+                          {clipPlan.building
+                            ? <RefreshCw size={14} className="animate-spin" />
+                            : <Sparkles size={14} />}
+                          AI 영상 생성하기 (전체·유료)
+                        </button>
+                      </>
+                    )}
                   {(() => {
                     const line = content.script.find((s) => s.scene_index === activeSceneIndex)?.text || '';
                     const guide = (content.scenes[activeSceneIndex] as { filming_guide?: string })?.filming_guide || '';
@@ -883,10 +1056,24 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 custom-scrollbar">
           <div className="flex flex-col gap-0">
+                {isTravel && (
+                  <TravelClipSection
+                    ref={clipRef}
+                    onPlanState={handleClipPlan}
+                    scenes={content.scenes as Array<Record<string, unknown>>}
+                    activeSceneIndex={activeSceneIndex}
+                    extraMedia={extraMedia}
+                    setExtraMedia={setExtraMedia}
+                    selectedVisuals={selectedVisuals}
+                    setSelectedVisuals={setSelectedVisuals}
+                    onZoom={(u, k) => { setZoomKind(k); setZoomedImage(fullUrl(u)); }}
+                    mediaFit={mediaFit}
+                  />
+                )}
                 {[
                   { title: 'AI 생성 이미지', items: visualCandidates[activeSceneIndex]?.ai || [], Icon: Sparkles, type: 'ai' },
                   { title: '웹 검색 이미지', items: visualCandidates[activeSceneIndex]?.search || [], Icon: Cloud, type: 'search' }
-                ].map((section, sIdx) => (
+                ].filter(() => !isTravel).map((section, sIdx) => (
                   <div key={sIdx} className={`flex flex-col gap-2 ${section.type === 'search' ? 'mt-2 pt-2 border-t border-gray-50' : ''}`}>
                     <div className="flex items-center justify-between px-1 pt-1.5">
                       <div className="flex items-center gap-2.5">
@@ -1133,6 +1320,27 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     </AnimatePresence>
                   </div>
                 ))}
+                {/* 쇼핑 쇼츠: 푸티지 소스 (샤오홍수/더우인/YouTube 등) + 워터마크 처리 */}
+                {isShop && (
+                  <div className="shrink-0 mb-2">
+                    <FootageSourcePanel
+                      keyword={(content.scenes[activeSceneIndex]?.stock_query || content.scenes[activeSceneIndex]?.keyword || '').trim()}
+                      onPick={(item, path) => {
+                        setExtraMedia((prev) => ({
+                          ...prev,
+                          [activeSceneIndex]: [
+                            ...(prev[activeSceneIndex] || []),
+                            {
+                              url: path, path, kind: 'video', source: item.source,
+                              title: item.title, duration: item.duration, preview: item.thumbnail,
+                            } as unknown as StockVideo,
+                          ],
+                        }));
+                      }}
+                    />
+                  </div>
+                )}
+                {!isTravel && (<>
                 {/* 스톡 비디오 (결과 그리드) */}
                 <div className="shrink-0 flex flex-col gap-2 mt-2 pt-2 border-t border-gray-50">
         <div className="flex items-center justify-between px-1 pt-1.5">
@@ -1191,6 +1399,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     </div>
                   )}
                 </div>
+                </>)}
                 {/* 내 파일 */}
                 <div className="shrink-0 flex flex-col gap-2 mt-2 pt-2 border-t border-gray-50">
                   <div className="flex items-center justify-between px-1 pt-1.5">
@@ -1202,7 +1411,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                         <h4 className="text-[11px] font-black text-gray-900 tracking-tight leading-none">내 파일</h4>
                         <div className="flex items-center gap-1 mt-0.5">
                           <span className="text-[8.5px] text-gray-400 font-bold tracking-tighter">
-                            {uploadItems.length}개 보유
+                            {userFiles.length}개 보유
                           </span>
                           <div className="w-0.5 h-0.5 rounded-full bg-gray-200" />
                           <span className="text-[8.5px] text-indigo-500 font-black uppercase tracking-widest">
@@ -1225,10 +1434,10 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                       />
                     </label>
                   </div>
-                  {uploadItems.length > 0 ? (
+                  {userFiles.length > 0 ? (
                     <div ref={(el) => { rowRefs.current.upload = el; }} className="flex gap-3 overflow-x-auto px-1 pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden group/row relative">
                       {rowArrow('upload', -1)}
-                      {uploadItems.map((item) => renderExtraCard(item))}
+                      {userFiles.map((item) => renderExtraCard(item))}
                       {rowArrow('upload', 1)}
                     </div>
                   ) : (
@@ -1248,6 +1457,51 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                           onChange={(e) => { if (e.target.files?.[0]) handleUpload(e.target.files[0]); e.target.value = ''; }}
                         />
                       </label>
+                    </div>
+                  )}
+                  {/* 가져온 사진 풀 (여행 전용): 눌러서 이 장면 사진 바꾸기 */}
+                  {isTravel && (travelPool || []).length > 0 && (
+                    <div className="shrink-0 flex flex-col gap-2 mt-2 pt-2 border-t border-gray-50">
+                      <div className="flex items-center gap-2.5 px-1 pt-1.5">
+                        <div>
+                          <h4 className="text-[11px] font-black text-gray-900 tracking-tight leading-none">
+                            가져온 사진 {(travelPool || []).length}장
+                          </h4>
+                          <p className="text-[8.5px] text-gray-400 font-bold tracking-tighter mt-0.5">
+                            눌러서 장면 {activeSceneIndex + 1} 사진 바꾸기
+                            {poolBusy ? ' · 가져오는 중…' : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div ref={(el) => { rowRefs.current.pool = el; }} {...poolDragHandlers} style={{ touchAction: 'pan-x pan-y' }} className="flex gap-2 overflow-x-auto px-1 pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden group/row relative cursor-grab active:cursor-grabbing select-none">
+                        {(travelPool || []).map((p) => {
+                          const used = poolUsed[activeSceneIndex]?.pool === p.url;
+                          return (
+                            <button
+                              key={p.url}
+                              onClick={() => swapPoolPhoto(p)}
+                              disabled={poolBusy}
+                              title={p.alt || '가져온 사진'}
+                              className={`relative w-24 h-16 shrink-0 rounded-xl overflow-hidden border-2 transition-all disabled:opacity-50 ${used ? 'border-teal-600 ring-4 ring-teal-50' : 'border-gray-100 hover:border-teal-300'}`}
+                            >
+                              <img src={fullUrl(p.url)} draggable={false} className="w-full h-full object-cover pointer-events-none" alt={p.alt || ''} loading="lazy" />
+                              {used && (
+                                <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-teal-600 text-white text-[10px] font-black flex items-center justify-center">✓</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {generatedClips.length > 0 && (
+                    <div className="mt-1.5">
+                      <p className="text-[10px] font-black text-teal-700 px-1 mb-1">
+                        이 장면에 만든 클립 {generatedClips.length}개
+                      </p>
+                      <div className="flex gap-3 overflow-x-auto px-1 pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        {generatedClips.map((item) => renderExtraCard(item))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1366,7 +1620,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
         >
           <div className="absolute top-6 right-6 flex gap-2 z-10">
             <a
-              href={zoomedImage}
+              href={zoomSrc}
               download
               title="원본 다운로드"
               onClick={(e) => e.stopPropagation()}
@@ -1382,24 +1636,35 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
               <X size={24} />
             </button>
           </div>
-          {(zoomKind === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(zoomedImage)) ? (
+          {zoomFailed ? (
+            <div className="flex flex-col items-center gap-3 text-center px-6"
+              onClick={(e) => e.stopPropagation()}>
+              <p className="text-white/80 text-sm font-bold">파일을 불러오지 못했습니다</p>
+              <p className="text-white/40 text-[11px] font-mono break-all max-w-md">{zoomedImage}</p>
+              <p className="text-white/40 text-[11px]">파일이 삭제됐거나 서버에 없습니다. 다시 생성·업로드하세요.</p>
+            </div>
+          ) : zoomIsVideo ? (
             <video
-              key={zoomedImage}
-              src={zoomedImage}
+              key={zoomSrc}
+              src={zoomSrc}
               controls
               autoPlay
-              loop
-              muted
               playsInline
               preload="auto"
-              onError={() => alert('비디오를 불러오지 못했습니다. 파일이 삭제되었을 수 있습니다. 스톡을 다시 검색해주세요.')}
-              className="max-w-full max-h-full object-contain rounded-2xl shadow-2xl animate-in zoom-in-95 duration-500"
+              className="max-w-full max-h-full rounded-2xl shadow-2xl"
+              onError={() => setZoomFailed(true)}
             />
           ) : (
             <img
-              src={zoomedImage}
+              src={zoomSrc}
               className="max-w-full max-h-full object-contain rounded-2xl shadow-2xl animate-in zoom-in-95 duration-500"
               alt="Zoomed"
+              onError={() => {
+                // 종류가 어긋나서(img인데 영상) 깨진 경우: 영상으로 재시도.
+                // 그래도 아니면 실패 박스로.
+                if (zoomedImage && /\.(mp4|webm|mov)(\?|$)/i.test(zoomedImage)) setZoomKind('video');
+                else setZoomFailed(true);
+              }}
             />
           )}
         </div>

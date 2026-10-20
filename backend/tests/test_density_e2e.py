@@ -127,11 +127,12 @@ out = sl.create_from_pattern(
 # 대본 생성 프롬프트(가장 긴 것)를 찾는다 — 밀도 블록은 여기 있어야 한다.
 prompts = captured["prompts"]
 p = max(prompts, key=len) if prompts else ""
-cps = measured["chars_per_sec"]
+cps = sl.resolve_tts_cps(None)[0]
 scenes_hint = max(4, round(60 / 10))
 scene_sec = max(3.0, (60 - 0.5 * scenes_hint) / scenes_hint)
 want_chars = round(cps * scene_sec)
 want_lo, want_hi = round(want_chars * 0.8), round(want_chars * 1.2)
+ref_cps = measured["chars_per_sec"]   # 합성 자막에서 실제로 측��� 값(하드코딩 금지)
 
 print("\n" + "=" * 70)
 print(f"LLM에 실제 전송된 프롬프트 검증 (기대값: {cps}자/초, "
@@ -146,9 +147,13 @@ def chk(ok, label, extra=""):
     print(f"  {'OK  ' if ok else 'FAIL'} {label}{(' — ' + extra) if extra else ''}")
 
 
-chk(f"{cps}자/초" in p, f"실측 {cps}자/초가 프롬프트에 들어감")
+chk(f"{cps}자/초" in p, f"TTS 속도({cps}자/초)가 프롬프트에 들어감")
 chk("실측" in p, "'실측'임을 명시")
 chk("자/초" in p, "단위가 자/초로 표시")
+# 레퍼런스(真人) 속도와 TTS 속도가 다르면 그 사실을 설명해야 한다(숨겨 바꾸지 않는다)
+if abs(cps - ref_cps) > 0.2:
+    chk(f"{ref_cps}자/초" in p, "레퍼런스真人 속도도 함께 명시(숨김없이)")
+    chk("더 빠르므로" in p or "글자를 더 써야" in p, "왜 더 써야 하는지 설명")
 chk(f"약 {want_chars}자 목표" in p, f"{scene_sec}초 → {want_chars}자 목표가 계산됨")
 chk(f"{want_lo}~{want_hi}자" in p, f"±20% 범위({want_lo}~{want_hi}자) 제시")
 chk("1~2문장 대사" not in p, "'1~2문장 대사' 지시는 없음")

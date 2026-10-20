@@ -158,7 +158,7 @@ def format_krw(v: Optional[float]) -> str:
 
 # ── 실제 사용량 원장 ─────────────────────────────────────────────
 def _empty() -> Dict[str, Any]:
-    return {"version": 1, "totals": {}, "recent": []}
+    return {"version": 1, "totals": {}, "by_op": {}, "recent": []}
 
 
 def _path() -> str:
@@ -239,8 +239,13 @@ def _learn(provider: Dict[str, Any], u: Dict[str, int]) -> None:
 
 
 def record(provider: Dict[str, Any], usage: Dict[str, int], *,
-           ok: bool, ms: int, error: str = "") -> None:
-    """호출 1회를 원장에 쌓는다. 폴백으로 실패한 호출도 남긴다(과금 없음)."""
+           ok: bool, ms: int, error: str = "", op: str = "") -> None:
+    """호출 1회를 원장에 쌓는다. 폴백으로 실패한 호출도 남긴다(과금 없음).
+
+    op: 호출 목적 태그(예: "motion_prompt", "travel_script", "stay_vision").
+        같은 모델이라도 '무엇에 썼나'를 나눠 볼 수 있게 by_op 에 따로 합산한다.
+        비워 두면 모델 합계에만 들어간다(기존 동작과 동일).
+    """
     u = {
         "in": int(usage.get("in") or 0),
         "out": int(usage.get("out") or 0),
@@ -250,6 +255,7 @@ def record(provider: Dict[str, Any], usage: Dict[str, int], *,
     usd = _row_cost(provider, u)
     with _LOCK:
         d = _read()
+        d.setdefault("by_op", {})
         t = d["totals"].setdefault(pid, {
             "id": pid, "label": provider.get("label") or pid,
             "calls": 0, "ok": 0, "failed": 0,
@@ -264,8 +270,21 @@ def record(provider: Dict[str, Any], usage: Dict[str, int], *,
         t["ms"] += ms
         if usd is not None:
             t["usd"] = round(float(t.get("usd", 0.0)) + usd, 6)
+        # op 별 합산 — '영어 i2v 프롬프트 만들기' 같은 특정 작업의 비용을 따로 본다.
+        if op and ok:
+            o = d["by_op"].setdefault(op, {
+                "op": op, "calls": 0, "in": 0, "out": 0,
+                "reasoning": 0, "usd": 0.0, "ms": 0,
+            })
+            o["calls"] += 1
+            o["in"] += u["in"]
+            o["out"] += u["out"]
+            o["reasoning"] += u["reasoning"]
+            o["ms"] += ms
+            if usd is not None:
+                o["usd"] = round(float(o.get("usd", 0.0)) + usd, 6)
         d["recent"].insert(0, {
-            "ts": int(time.time()), "id": pid,
+            "ts": int(time.time()), "id": pid, "op": op,
             "label": provider.get("label") or pid, "ok": ok, "ms": ms,
             "usd": usd, "error": error[:120], **u,
         })
@@ -281,8 +300,11 @@ def totals() -> Dict[str, Any]:
         rows = sorted(d["totals"].values(),
                       key=lambda r: (-float(r.get("usd") or 0.0), r.get("id", "")))
         grand = round(sum(float(r.get("usd") or 0.0) for r in rows), 6)
+        ops = sorted((d.get("by_op") or {}).values(),
+                     key=lambda r: (-float(r.get("usd") or 0.0), r.get("op", "")))
         return {
             "rows": rows,
+            "by_op": ops,
             "total_usd": grand,
             "total_krw": round(grand * USD_KRW, 1),
             "usd_krw": USD_KRW,

@@ -41,7 +41,7 @@ const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ loading, progress, hand
   if (!loading) return null;
 
   return (
-    <div className="fixed inset-0 z-100 flex items-center justify-center bg-black/40 backdrop-blur-sm transition-all duration-300">
+    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 backdrop-blur-sm transition-all duration-300">
       <div className="text-center max-w-md w-full px-6 py-10 bg-white rounded-3xl shadow-2xl border border-gray-100 relative overflow-hidden">
         
         <div className="relative mb-6 inline-block">

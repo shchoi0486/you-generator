@@ -93,6 +93,7 @@ def _w(name: str) -> Callable:
 
 TTS_ADAPTERS: Dict[str, Callable] = {
     "edge_tts":          _w("edge_tts_worker"),
+    "supertonic_tts":    _w("supertonic_tts_worker"),
     "azure_tts":         _w("azure_tts_worker"),
     "qwen_tts":          _w("qwen_tts_worker"),
     "minimax_tts":       _w("minimax_tts_worker"),
@@ -376,6 +377,20 @@ async def synthesize(
             last = (f"{p['id']}: 속도 제한 (잠시 후 다시 시도)"
                     if throttled else f"{p['id']}: 생성 실패(빈 파일 또는 False)")
             break
+
+    # 최후 수단: gTTS (키 불필요·무료). 체인이 전멸해도 내레이션은 살린다.
+    # 품질은 기계음이라 1순위로 올리지 않고 맨 끝에서만 쓴다.
+    try:
+        if await tts_engine.gtts_worker(text, voice or "ko-KR-SunHiNeural",
+                                        output_path, None):
+            import os as _os
+            if _os.path.exists(output_path) \
+                    and _os.path.getsize(output_path) > 0:
+                LAST_ERROR.clear()
+                return True, (f"gtts (최후 수단·기계음 "
+                              f"{_os.path.getsize(output_path)}B)")
+    except Exception as e:
+        last = f"{last} / gtts: {type(e).__name__} {e}"
 
     return False, last
 

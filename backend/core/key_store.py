@@ -37,6 +37,13 @@ except ImportError:  # pragma: no cover
 _LOCK = threading.Lock()
 _MEM: Optional[Dict[str, str]] = None
 
+# .env.local 을 os.environ 으로 미리 올린다(설정화면 대신 파일로 키를 넣는 사용자용).
+try:
+    from . import env_local as _env_local
+except (ImportError, ValueError):  # pragma: no cover
+    import env_local as _env_local  # type: ignore
+_env_local.load_env_local()
+
 
 def _data_dir() -> str:
     """키 저장 디렉토리.
@@ -158,7 +165,7 @@ def resolve_key(name: str, config: Optional[dict] = None,
                 if isinstance(v, str) and v.strip() and "YOUR_" not in v:
                     return v.strip()
     if env:
-        return (os.environ.get(env) or "").strip()
+        return (os.environ.get(env) or os.environ.get(env.upper()) or "").strip()
     return ""
 
 
@@ -228,6 +235,7 @@ KNOWN_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "qwen_api_key": (),
     "deepseek_api_key": (),
     "kling_api_key": (),
+    "kie_api_key": (),
     "seedream_api_key": (),
     "azure_speech_key": (),
     "typecast_api_key": (),

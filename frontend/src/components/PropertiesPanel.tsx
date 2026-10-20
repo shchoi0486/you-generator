@@ -10,6 +10,31 @@ import {
   X
 } from 'lucide-react';
 import SubtitlePresetSelect from './SubtitlePresetSelect';
+import { splitSubtitleText } from '../utils/subtitleSplit';
+/** 자막 1개당 최대 글자수 (App SUBTITLE_MAX_CHARS와 동일. 9:16 두 줄 목표) */
+const SUBTITLE_MAX_CHARS = 18;
+
+const NAMED_COLORS: Record<string, string> = {
+  white: '#ffffff',
+  black: '#000000',
+  red: '#ff0000',
+  green: '#00ff00',
+  blue: '#0000ff',
+  yellow: '#ffff00',
+  gray: '#808080',
+  grey: '#808080',
+  orange: '#ffa500',
+  purple: '#800080',
+};
+
+/** <input type="color">는 hex만 허용한다. 예전 저장 데이터의 색상명도 변환. */
+const toColorInputValue = (value: string | undefined | null, fallback = '#000000'): string => {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(raw)) return raw;
+  if (/^#[0-9a-f]{3}$/.test(raw)) return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`;
+  if (NAMED_COLORS[raw]) return NAMED_COLORS[raw];
+  return fallback;
+};
 
 type SelectedItemType = 'subtitle' | 'scene' | 'sfx' | 'bgm' | 'caption' | 'sticker';
 type SelectedItem = { id: string | number; type: SelectedItemType } | null;
@@ -25,6 +50,7 @@ type SubtitleStyle = {
   preset: string;
   position: string;
   show_subtitles: boolean;
+  border_radius?: 'square' | 'round' | 'pill';
   y_offset: number;
   x_offset: number;
   font: string;
@@ -152,15 +178,18 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             <p className="text-[11px] font-black text-zinc-700">타임라인에서 트랙 아이템을 선택하세요</p>
             <p className="text-[10px] text-zinc-500 mt-1">선택한 자막, 장면, 오디오의 속성이 여기 표시됩니다.</p>
           </div>
-          <SubtitleSettings 
-            subtitleStyle={subtitleStyle} 
-            setSubtitleStyle={setSubtitleStyle} 
-            subtitlePresets={subtitlePresets}
-            showSceneCaptions={showSceneCaptions}
-            setShowSceneCaptions={setShowSceneCaptions}
-            captionStyle={captionStyle}
-            setCaptionStyle={setCaptionStyle}
-          />
+            {/* 아무것도 선택하지 않았을 때는 하단 자막 + 상단 밴드 설정을
+                모두 보여준다. (하단 자막 선택 시에만 상단 설정을 숨긴다) */}
+            <SubtitleSettings
+              show="all"
+              subtitleStyle={subtitleStyle}
+              setSubtitleStyle={setSubtitleStyle}
+              subtitlePresets={subtitlePresets}
+              showSceneCaptions={showSceneCaptions}
+              setShowSceneCaptions={setShowSceneCaptions}
+              captionStyle={captionStyle}
+              setCaptionStyle={setCaptionStyle}
+            />
         </div>
       </div>
     );
@@ -197,8 +226,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 value={item?.text || ''}
                 onChange={(e) => {
                   const newText = e.target.value;
-                  // Update SRT Data
-                  setSrtData((prev) => prev.map((s) => 
+                  setSrtData((prev) => prev.map((s) =>
                     s.id === selectedItem.id ? { ...s, text: newText } : s
                   ));
                   
@@ -216,9 +244,48 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     }
                   }
                 }}
+                onBlur={(e) => {
+                  // 포커스가 나가면 표시 자막만 의미 단위로 자동 재분할 (3~4줄 방지).
+                  // 대본(sync)은 전체 문장 그대로 둔다. 시간은 원래 구간 안에서
+                  // 글자수 비례 배분. 타이핑 중에는 건드리지 않는다 (커서 점프 방지).
+                  const newText = e.target.value;
+                  const parts = splitSubtitleText(newText, SUBTITLE_MAX_CHARS);
+                  if (parts.length <= 1) return;
+                  const cur = srtData.find((s) => s.id === selectedItem.id);
+                  if (!cur) return;
+                  const totalChars = parts.reduce((a, p) => a + p.length, 0) || 1;
+                  const maxId = srtData.reduce(
+                    (m, s) => Math.max(m, typeof s.id === 'number' ? s.id : 0), 0);
+                  let t = cur.start;
+                  const news = parts.map((p, pi) => {
+                    const share = p.length / totalChars;
+                    const dur = pi === parts.length - 1
+                      ? Math.max(0.3, cur.end - t)
+                      : Math.max(0.3, (cur.end - cur.start) * share);
+                    const end = pi === parts.length - 1
+                      ? cur.end : Math.min(cur.end, t + dur);
+                    const row = {
+                      ...cur, id: maxId + 1 + pi, text: p,
+                      start: t, end: Math.max(end, t + 0.1),
+                    };
+                    t = end;
+                    return row;
+                  });
+                  setSrtData((prev) => {
+                    const idx = prev.findIndex((s) => s.id === selectedItem.id);
+                    if (idx < 0) return prev;
+                    return [...prev.slice(0, idx), ...news, ...prev.slice(idx + 1)];
+                  });
+                  window.dispatchEvent(new CustomEvent('selectTimelineItem', {
+                    detail: { id: news[0].id, type: 'subtitle' },
+                  }));
+                }}
                 className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-xs focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all resize-none h-20 text-zinc-700 placeholder:text-zinc-400"
                 placeholder="Enter subtitle text..."
               />
+              <p className="text-[9px] text-zinc-400 font-bold">
+                길게 쓰면 포커스가 나갈 때 의미 단위로 자동 나눔 (최대 2줄 유지)
+              </p>
             </div>
 
             <details className="rounded-xl border border-zinc-200 bg-zinc-50/50 overflow-hidden">
@@ -307,6 +374,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             </details>
             
             <SubtitleSettings
+              show="subtitle"
               subtitleStyle={subtitleStyle}
               setSubtitleStyle={setSubtitleStyle}
               subtitlePresets={subtitlePresets}
@@ -374,7 +442,17 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               />
             </div>
 
-            <CaptionStyleSettings captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} />
+        {/* 상단 밴드 선택 중: 상단 밴드 조절만 보여준다 (하단 자막 조절 숨김) */}
+        <SubtitleSettings
+          show="caption"
+          subtitleStyle={subtitleStyle}
+          setSubtitleStyle={setSubtitleStyle}
+          subtitlePresets={subtitlePresets}
+          showSceneCaptions={showSceneCaptions}
+          setShowSceneCaptions={setShowSceneCaptions}
+          captionStyle={captionStyle}
+          setCaptionStyle={setCaptionStyle}
+        />
 
             <button
               onClick={() => {
@@ -575,7 +653,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   <input
                     title="Sticker Color"
                     type="color"
-                    value={stk.color}
+                    value={toColorInputValue(stk.color)}
                     onChange={(e) => patch({ color: e.target.value })}
                     className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
                   />
@@ -798,6 +876,10 @@ interface SubtitleSettingsProps {
   setShowSceneCaptions: (v: boolean) => void;
   captionStyle: CaptionStyle;
   setCaptionStyle: React.Dispatch<React.SetStateAction<CaptionStyle>>;
+  /** 패널이 선택을 따라가게: subtitle 선택 땐 하단 자막만, caption 선택 땐 상단 밴드만.
+   *  둘 다 보여주면(기존) 하단 선택 상태에서 CAPTION Y를 건드려 상단이 움직이는
+   *  혼동이 생긴다. 기본값 'all' (미선택 패널용). */
+  show?: 'all' | 'subtitle' | 'caption';
 }
 
 const CaptionStyleSettings: React.FC<{
@@ -869,7 +951,7 @@ const CaptionStyleSettings: React.FC<{
             title="Caption Text Color"
             placeholder="Caption Text Color"
             type="color"
-            value={captionStyle.color}
+            value={toColorInputValue(captionStyle.color)}
             onChange={(e) => setCaptionStyle({ ...captionStyle, color: e.target.value })}
             className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
           />
@@ -878,6 +960,34 @@ const CaptionStyleSettings: React.FC<{
           <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">{captionStyle.color}</span>
           <p className="text-[8px] text-zinc-500 font-bold uppercase mt-0.5">Hex Code</p>
         </div>
+      </div>
+    </div>
+
+    <div className="space-y-3">
+      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Stroke">
+        Caption 외곽선
+        <span className="text-amber-600">{captionStyle.stroke_width ?? 0}px</span>
+      </label>
+      <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
+        <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
+          <input
+            title="Caption Stroke Color"
+            type="color"
+            value={captionStyle.stroke_color === 'transparent' ? '#000000' : toColorInputValue(captionStyle.stroke_color)}
+            onChange={(e) => setCaptionStyle({ ...captionStyle, stroke_color: e.target.value })}
+            className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
+          />
+        </div>
+        <input
+          title="Caption Stroke Width"
+          type="range"
+          min="0"
+          max="6"
+          step="0.5"
+          value={captionStyle.stroke_width ?? 0}
+          onChange={(e) => setCaptionStyle({ ...captionStyle, stroke_width: parseFloat(e.target.value) })}
+          className="flex-1 h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-amber-500"
+        />
       </div>
     </div>
 
@@ -899,7 +1009,7 @@ const CaptionStyleSettings: React.FC<{
               title="Caption Background Color"
               placeholder="Caption Background Color"
               type="color"
-              value={(captionStyle.bg_color || '').startsWith('#') ? captionStyle.bg_color as string : '#000000'}
+              value={toColorInputValue(captionStyle.bg_color)}
               onChange={(e) => setCaptionStyle({ ...captionStyle, bg_color: e.target.value })}
               className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
             />
@@ -910,6 +1020,29 @@ const CaptionStyleSettings: React.FC<{
           </div>
         </div>
       )}
+      <div className="space-y-1.5">
+        <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Caption Border Radius">
+          모서리 (Caption Radius)
+        </label>
+        <div className="flex p-0.5 bg-zinc-100 rounded-lg">
+          {([
+            ['square', '각진'],
+            ['round', '둥근'],
+            ['pill', '동그란'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setCaptionStyle({ ...captionStyle, border_radius: id })}
+              className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all ${
+                (captionStyle.border_radius ?? 'square') === id
+                  ? 'bg-amber-500 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-600'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   </div>
 );
@@ -930,11 +1063,12 @@ const SUBTITLE_POSITIONS: Array<{ id: string; label: string; y: number }> = [
   { id: 'bottom', label: '하단', y: 85 },
 ];
 
-const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setSubtitleStyle, subtitlePresets, showSceneCaptions, setShowSceneCaptions, captionStyle, setCaptionStyle }) => (
+const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setSubtitleStyle, subtitlePresets, showSceneCaptions, setShowSceneCaptions, captionStyle, setCaptionStyle, show = 'all' }) => (
   <div className="space-y-4">
+    {show !== 'subtitle' && (
     <div className="flex items-center justify-between bg-amber-50/60 border border-amber-200/60 rounded-xl px-3 py-2.5">
       <div>
-        <p className="text-[10px] font-black text-zinc-700">씬 자막 밴드</p>
+        <p className="text-[10px] font-black text-zinc-700">씬 자막 밴드 (상단 표시)</p>
         <p className="text-[9px] text-zinc-500 font-bold">Step2 씬 subtitle을 상단에 별도 표시</p>
       </div>
       <button
@@ -945,11 +1079,14 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
         <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${showSceneCaptions ? 'left-[18px]' : 'left-0.5'}`} />
       </button>
     </div>
-    {showSceneCaptions && (
+    )}
+    {show !== 'subtitle' && showSceneCaptions && (
       <CaptionStyleSettings captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} />
     )}
+    {show !== 'caption' && (
+    <>
     <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Presets">자막 스타일</label>
+      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Presets">자막 스타일 (하단 공통)</label>
       <SubtitlePresetSelect
         value={subtitleStyle.preset}
         onChange={(id) => {
@@ -979,6 +1116,30 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
       />
     </div>
 
+    <div className="space-y-1.5">
+      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Border Radius">
+        모서리
+      </label>
+      <div className="flex p-0.5 bg-zinc-100 rounded-lg">
+        {([
+          ['square', '각진'],
+          ['round', '둥근'],
+          ['pill', '동그란'],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            onClick={() => setSubtitleStyle({ ...subtitleStyle, border_radius: id })}
+            className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all ${
+              (subtitleStyle.border_radius ?? 'square') === id
+                ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-600'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+
     <div className="space-y-3">
       <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Text Color">글자색</label>
       <div className="flex items-center gap-2.5 bg-zinc-50 p-2.5 rounded-xl border border-zinc-200">
@@ -987,7 +1148,7 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
             title="Text Color"
             placeholder="Text Color"
             type="color"
-            value={subtitleStyle.color}
+            value={toColorInputValue(subtitleStyle.color)}
             onChange={(e) => setSubtitleStyle({ ...subtitleStyle, color: e.target.value })}
             className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
           />
@@ -1019,6 +1180,9 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
           );
         })}
       </div>
+      <p className="text-[9px] text-zinc-400 leading-relaxed">
+        밴드가 켜져 있어도 자막을 영상 프레임 위로 올릴 수 있습니다.
+      </p>
     </div>
 
     <details className="rounded-xl border border-zinc-200 bg-zinc-50/50 overflow-hidden">
@@ -1094,7 +1258,7 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
             title="Stroke Color"
             placeholder="Stroke Color"
             type="color"
-            value={subtitleStyle.stroke_color === 'transparent' ? '#000000' : subtitleStyle.stroke_color}
+            value={subtitleStyle.stroke_color === 'transparent' ? '#000000' : toColorInputValue(subtitleStyle.stroke_color)}
             onChange={(e) => setSubtitleStyle({ ...subtitleStyle, stroke_color: e.target.value })}
             className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
           />
@@ -1131,7 +1295,7 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
               title="Background Color"
               placeholder="Background Color"
               type="color"
-              value={(subtitleStyle.bg_color || '').startsWith('#') ? subtitleStyle.bg_color as string : '#000000'}
+              value={toColorInputValue(subtitleStyle.bg_color)}
               onChange={(e) => setSubtitleStyle({ ...subtitleStyle, bg_color: e.target.value })}
               className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
             />
@@ -1145,6 +1309,8 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
     </div>
       </div>
     </details>
+    </>
+    )}
   </div>
 );
 

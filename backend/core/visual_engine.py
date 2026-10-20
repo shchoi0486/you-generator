@@ -467,7 +467,7 @@ _FLUX_FILLER_PATTERNS = [
     r'unobstructed foreground', r'eye-level perspective',
 ]
 
-_FLUX_SHOT_HEAD_PATTERN = r'^\s*(wide shot|medium shot|establishing shot|aerial view|aerial shot|bird[\s-]?eye view|close-up|close up|over-the-shoulder shot|low-angle shot|high-angle shot|dutch angle|point-of-view shot|wide[\s-]angle shot|full body shot)\s+of\s+([^,]+),?\s*'
+_FLUX_SHOT_HEAD_PATTERN = r'^\s*(wide shot|medium shot|wide establishing shot|aerial establishing shot|establishing shot|extreme wide shot|extreme close-up|macro shot|close-up|close up|top-down shot|top down shot|overhead shot|flat lay|over-the-shoulder shot|low-angle shot|high-angle shot|dutch angle|point-of-view shot|wide[\s-]angle shot|full body shot)\s+of\s+([^,]+),?\s*'
 
 _KO_TO_EN_LOCATION = {
     "서울": "Seoul", "한국": "South Korea", "대한민국": "South Korea",
@@ -490,12 +490,39 @@ _KO_TO_EN_LOCATION = {
 #  sd     : SD 계열 (local/horde/zimage) - 태그형 + 네거티브 프롬프트 유효
 MODEL_FAMILY_MAP = {
     "pollinations": "turbo",  # 기본 순서 turbo 우선 (설정에서 변경 가능)
+    "pollinations_flux": "flux",
+    "pollinations_turbo": "turbo",
+    "pollinations_kontext": "flux",
+    "pollinations_nanobanana": "gemini",
+    "gemini_nano_banana_lite": "gemini",
+    "gemini_nano_banana": "gemini",
+    "zimage_turbo": "turbo",
     "turbo": "turbo",
     "flux": "flux",
     "cloudflare": "flux",
     "deepinfra": "flux",
     "gemini": "gemini",
 }
+
+
+def resolve_model_family(model):
+    """provider id → 프롬프트 계열. 미등록 id면 조용히 'sd'로 떨어지지 않는다.
+
+    실측: providers.yaml의 실제 id는 `pollinations_flux`인데 예전 MAP에는
+    `pollinations`/`flux`만 있어서 get()이 'sd'로 폴백했고, 그 결과 영어 보일러플레이트
+    우선 프롬프트가 FLUX에 그대로 실려 피사체가 소실되었다.
+    """
+    mid = str(model or "").strip().lower()
+    if not mid:
+        return "sd"
+    if mid in MODEL_FAMILY_MAP:
+        return MODEL_FAMILY_MAP[mid]
+    # 정확한 키가 없으면 부분 일치를 시도 (새 provider id 추가 시 자동 흡수)
+    for key, fam in MODEL_FAMILY_MAP.items():
+        if key in mid or mid in key:
+            return fam
+    print(f"[visual_engine] 알 수 없는 이미지 모델 id '{model}' → flux 프롬프트로 처리")
+    return "flux"
 
 # 간판/자막 등 문자 렌더링 위험 요소 (약한 모델은 blank로 회피)
 TEXT_RISK_PATTERN = r'signage|billboards?|scoreboards?|\blabels?|banner|poster|marquee|간판|전광판|표지판|현수막|플래카드'
@@ -508,7 +535,11 @@ TEXT_RISK_PATTERN = r'signage|billboards?|scoreboards?|\blabels?|banner|poster|m
 # - sd_negative_add: SD 계열 네거티브 프롬프트 추가분
 CATEGORY_VISUAL = {
     "recipe": {
-        "style_booster": "mouth-watering 8k food photography, steam rising, vibrant colors",
+        # [수정] 예전 값 "mouth-watering 8k food photography, steam rising, vibrant colors"는
+        # 모든 레시피 씬에 무조건 붙어 피사체를 덮었다 (산/강 장면 → 김치찌개 프롬프트).
+        # 'steam rising'은 실제로 끓는 장면에만 어울리므로 여기서 빼고,
+        # 피사체 요약이 아닌 중립적인 촬영 표기만 남긴다.
+        "style_booster": "appetizing food photography, realistic texture, natural light",
         "search_neg_ko": "-자막 -워터마크 -로고 -글자",
         "search_neg_en": "-watermark -logo -caption -text",
         "junk_words": ["배달비", "아끼는", "초간단", "충격적인", "극강의", "미친", "대박", "초스피드", "핵꿀팁", "간단", "쉬운", "맛있는", "맛집", "꿀맛", "존맛"],
@@ -587,6 +618,10 @@ def normalize_visual_category(cat):
     c = (cat or "").strip().lower()
     if c in ("recipe", "recipe_short", "요리", "레시피"):
         return "recipe"
+    if c in ("shop", "shop_short", "shopping", "쇼핑", "제품소개"):
+        # 쇼핑은 review와 비주얼 성격이 같다(제품 실물 + 클로즈업).
+        # 전용 booster를 만들지 않고 review 축을 재사용한다.
+        return "review"
     if c in ("review", "review_short", "리뷰", "제품"):
         return "review"
     if c in ("knowledge", "knowledge_short", "지식", "정보"):
@@ -638,7 +673,9 @@ def _build_flux_prose_prompt(description, keyword="", style="", family="flux", c
     loc_terms = []
     for ko, en in _KO_TO_EN_LOCATION.items():
         if len(ko) == 1:
-            ko_hit = re.search(r'(?<![가-힣])' + ko + r'(?![가-힣])', keyword or '')
+            # [수정] "산과"/"강이"처럼 조사가 붙으면 예전 lookahead가 실패해
+            # 산/강이 영문으로 전혀 번역되지 않았다. 조사를 허용한다.
+            ko_hit = re.search(r'(?<![가-힣])' + ko + r'(?:과|이|의|을|를|은|는|에|에서|로|와|밖)?(?![가-힣])', keyword or '')
         else:
             ko_hit = ko in (keyword or '')
         if ko_hit and en.lower() not in lowered:
@@ -669,14 +706,26 @@ def _build_flux_prose_prompt(description, keyword="", style="", family="flux", c
         text = f"{text}, blank signs and billboards with no readable text" if text else "blank signs with no readable text"
 
     # 5. 조립: [샷 헤드] + 주제 산문 + [스타일] + 짧은 품질 꼬리 1개
+    # [수정] 샷 헤드는 쉼표로 끊지 않고 주제 첫 세그먼트에 공백으로 붙인다.
+    #        이전엔 "close-up of, a steaming bowl of gukbap" 처럼 피사구가 분리됐다.
+    # [수정] 꼬리 표기가 booster와 중복되면 제거 ("natural light" 2회 실측).
+    tail_words = ("documentary film still", "natural light")
     segments = []
-    if shot_head:
-        segments.append(shot_head + " of")
-    if text:
+    if shot_head and text:
+        segments.append(f"{shot_head} of {text.split(',')[0].strip()}")
+        rest = text.split(',')[1:]
+        if rest:
+            segments.append(", ".join(r.strip() for r in rest if r.strip()))
+    elif shot_head:
+        segments.append(shot_head)
+    elif text:
         segments.append(text.rstrip('.'))
     if style:
         segments.append(f"{style} style")
-    segments.append("documentary film still, natural light")
+    joined = ", ".join(s for s in segments if s).lower()
+    tail = ", ".join(t for t in tail_words if t not in joined)
+    if tail:
+        segments.append(tail)
     prompt = ", ".join(s for s in segments if s)
 
     # 6. 단어 캡 (앞=주제 유지, turbo는 더 짧게)
@@ -762,7 +811,7 @@ def refine_ai_prompt(description, keyword="", style="", model="", category="news
 
     # --- 모델별 프리셋 라우팅 ---
     # 구형 태그 조립 경로(아래)는 local_sd/horde/zimage 전용으로 유지.
-    family = MODEL_FAMILY_MAP.get(model, "sd")
+    family = resolve_model_family(model)
     if family in ("flux", "turbo"):
         return _build_flux_prose_prompt(description, keyword, style, family=family, category=category, mood=mood)
     if family == "gemini":
@@ -1291,11 +1340,14 @@ def generate_image_pollinations(prompt, output_path, seed=None, width=1280, heig
             final_prompt = parts[0]
             negative = parts[1]
 
-        # [수정] 과도하게 긴 프롬프트는 Pollinations 500 유발 → 단어 경계에서 450자로 단축
+        # [수정] 과도하게 긴 프롬프트는 Pollinations 500 유발 → 450자로 단축.
+        # 단, 무작정 뒤를 자르면 뒤쪽에 있던 피사체가 잘려 피사체 없는 이미지가 나온다.
+        # 쉼표 단위로 끊어 앞쪽(주제) 세그먼트를 보존한다.
         final_prompt = " ".join(final_prompt.split())
         if len(final_prompt) > 450:
-            cut = final_prompt[:450].rsplit(" ", 1)[0]
-            final_prompt = cut if cut else final_prompt[:450]
+            head = final_prompt[:450]
+            cut = head.rsplit(",", 1)[0].strip() if "," in head else head.rsplit(" ", 1)[0]
+            final_prompt = cut or final_prompt[:450]
             print(f"[Pollinations] Prompt truncated to {len(final_prompt)} chars")
 
         safe_prompt = requests.utils.quote(final_prompt)

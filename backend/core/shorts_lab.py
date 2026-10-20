@@ -831,6 +831,46 @@ DENSITY_CPS_MIN = 3.0
 DENSITY_CPS_MAX = 5.5
 DENSITY_CPS_FALLBACK = 4.5   # 실측 불가 시 쓰는 값(출처를 '미측정'으로 명시)
 
+# ── 우리 TTS 가 실제로 읽는 속도 (2026-09 실측) ──────────────────
+# '레퍼런스에서 측정한真人 속도'와 '우리 TTS 속도'는 다르다. 섞으면 안 된다.
+#  真人 (YouTube 자막 실측)        : 4.5 자/초
+#  edge_tts ko-KR-SunHiNeural 실측 : 6.09 자/초  (1.35배 빠름)
+# 사람 기준으로 43자를 지시하면 edge_tts 가 7.07초에 읽어 2.43초가 비어 버린다.
+# 6장면이면 17.9초가 영상에서 오디오 없이 조용하다(실측 39.11초 vs 57초).
+# 시간 채우기는 반드시 '우리 TTS 속도'로 계산해야 한다.
+# 레퍼런스 속도는 스타일 매칭 설명에만 쓴다.
+TTS_CPS_MEASURED = {
+    "edge_tts:ko-KR-SunHiNeural": 6.09,
+    "edge_tts:ko-KR-InJoonNeural": 6.05,
+}
+TTS_CPS_DEFAULT = 6.0
+TTS_CPS_MIN = 4.0
+TTS_CPS_MAX = 8.0
+
+
+def resolve_tts_cps(voice=None):
+    """이 목소리로 TTS 하면 실제로 몇 자/초에 읽는지 (실측값 우선).
+
+    voicespec 예: 'ko-KR-SunHiNeural' 또는 'edge_tts:ko-KR-SunHiNeural'
+    voice 가 None 이면 앱 기본 내레이터(ko-KR-SunHiNeural) 실측값을 쓴다.
+    """
+    raw = str(voice or "").strip()
+    short = raw.split(":")[-1] if raw else ""
+    if not short:
+        # 기본 내레이터. 키가 없으면 'measured=False' 가 아니라 실측값을 쓴다 —
+        # 6.0은 임의 숫자가 아니라 edge_tts 실측(6.09)을 반올림한 값이다.
+        return float(TTS_CPS_MEASURED["edge_tts:ko-KR-SunHiNeural"]), True
+    key = f"edge_tts:{short}"
+    v = TTS_CPS_MEASURED.get(key)
+    if v is None:
+        for k, val in TTS_CPS_MEASURED.items():
+            if k.endswith(short):
+                v = val
+                break
+    if v is None:
+        return TTS_CPS_DEFAULT, False
+    return float(min(TTS_CPS_MAX, max(TTS_CPS_MIN, v))), True
+
 
 def resolve_speech_density(reports):
     """레퍼런스 분석 결과들에서 실측 초당 글자수를 하나로 정한다.
@@ -957,6 +997,11 @@ def _density_block(density, rep, target_scene_sec):
     cps = float(density.get("chars_per_sec") or DENSITY_CPS_FALLBACK)
     src = "실측" if density.get("measured") else "기본값(미측정)"
     lines = [f"[말하기 밀도 기준] {src} {cps}자/초 (레퍼런스 {density.get('n_refs', 0)}편 기준)"]
+    ref_cps = density.get("ref_chars_per_sec")
+    if ref_cps and abs(float(ref_cps) - cps) > 0.2:
+        lines.append(f"  - 참고: 이 레퍼런스 영상은真人 기준 {ref_cps}자/초로 말한다. "
+                     f"하지만 여기서 읽어줄 음성은 {cps}자/초로 더 빠르므로, "
+                     f"글자를 더 써야 같은 시간이 채워진다. 아래 자릿수를 그대로 지킬 것.")
     if density.get("note"):
         lines.append(f"  - {density['note']}")
     if target_scene_sec:
@@ -1171,7 +1216,12 @@ def _expand_short_narrations(items, thin, *, target_chars, cps, cap, topic,
     spec_lines = []
     for i, tx in thin:
         it = items[i]
-        v = it.get("visual") or {}
+        v = it.get("visual")
+        # visual 이 dict 가 아니라 문자열로 오는 경우가 있다(모델이 스키마를 흔든다).
+        # 예전엔 여기서 .get() 을 불러 AttributeError 로 죽었고, 호출자가 잡아서
+        # '보강 실패' 만 남겼다 → 보강이 말없이 안 되는 것처럼 보였다(실측).
+        if not isinstance(v, dict):
+            v = {}
         sec = it.get("section") or it.get("type") or ""
         kw = v.get("keyword") or ""
         desc = (v.get("description") or "")[:220]
@@ -1258,7 +1308,8 @@ def _expand_short_narrations(items, thin, *, target_chars, cps, cap, topic,
             continue
         if len(cand) > cap:
             # 여기도 예전엔 cand[:cap].rsplit(' ',1)로 단어 중간을 잘랐다. 같은 버그.
-            cand = trim_narration_to_target(cand, target_chars, max_ratio=CAP_MAX_RATIO) or cur
+            cand = trim_narration_to_target(cand, target_chars,
+                                        max_ratio=cap_ratio_for(cps)) or cur
         _set_narration(it, cand)
         grown += 1
     return grown
@@ -1266,7 +1317,30 @@ def _expand_short_narrations(items, thin, *, target_chars, cps, cap, topic,
 
 # 대사 상한 비율 = 7자/초 ÷ 4.5자/초. 장면 길이와 무관하게 항상 같은 값이어야
 # 프롬프트의 '초당 7자 넘지 마라'와 코드의 상한이 같은 말을 하게 된다.
-CAP_MAX_RATIO = 1.55
+# 대사 상한은 '비율'이 아니라 '절대 초당 글자수'로 정한다.
+# 예전엔 비율(1.55)을 고정했는데 그 ���은 真人 기준(7 ÷ 4.5)에서 나온 값이다.
+# TTS 기준(6.09)으로 쓰면 1.55배 = 초당 9.4자가 되어, 프롬프트가 말하는
+# '초당 7자를 넘지 마라' 와 정면으로 어긋났다(실측: 오디오 69.5초 vs 타임라인 57초).
+# 그래서 상한은 CAP_MAX_CPS 로 고정하고, 비율은 그때���로 나눈다.
+CAP_MAX_CPS = 7.0
+# 비율의 기본값. 실제 파이프라인은 cap_ratio_for(cps) 로 TTS 기준에 맞춰 계산한다.
+# 여기서는 trim_narration_to_target 의 기본 인자용으로만 쓴다.
+CAP_MAX_RATIO = round(CAP_MAX_CPS / TTS_CPS_DEFAULT, 3)
+
+
+def cap_ratio_for(cps):
+    """초당 글자수 상한을 '비율'로 환산한다. (프롬프트와 코드가 같은 말을 하게)"""
+    try:
+        c = float(cps)
+    except (TypeError, ValueError):
+        c = TTS_CPS_DEFAULT
+    if c <= 0:
+        return CAP_MAX_RATIO
+    # 상한은 항상 '초당 CAP_MAX_CPS 자'다. 비율로 추가로 조이지 않는다 —
+    # 비율로 자르면 TTS 기준일 때 7자를 넘게 되어 프롬프트와 어긋난다.
+    return max(1.02, CAP_MAX_CPS / c)
+
+
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _CLAUSE_SPLIT = re.compile(r"(?<=[,、·])\s+")
 # 한국어 문어결. LLM 이 쓴 대본은 마침표·쉼표 없이 이어 쓰는 경우가 많다(실측).
@@ -1463,10 +1537,26 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
         _density = resolve_speech_density([_try_rep] if isinstance(_try_rep, dict) else [])
     _gap = 0.5
     _scene_sec = max(3.0, (duration - _gap * _max_scenes) / _max_scenes)
-    print(f"[Shorts Density] 프롬프트 밀도 주입: {_density['chars_per_sec']}자/초 "
-          f"(실측={_density['measured']}), 장면당 {_scene_sec:.1f}초")
+
+    # [핵심] '시간을 채울 목표 글자수'는 레퍼런스(真人) 속도가 아니라
+    # '우리 TTS 가 실제로 읽는 속도'로 계산해야 한다.
+    # 真人 4.5 vs edge_tts 6.09(실측)를 섞으면模型이 4.5 기준으로 써서
+    # 장면마다 2.4초가 비고, 60초 영상에 39초 오디오만 깔렸다(실측).
+    _ref_cps = _density.get("chars_per_sec") or DENSITY_CPS_FALLBACK
+    _tts_cps, _tts_known = resolve_tts_cps(None)
+    if abs(float(_tts_cps) - float(_ref_cps)) > 0.2:
+        print(f"[Shorts Density] 레퍼런스(真人) {_ref_cps}자/초 ≠ 우리 TTS {_tts_cps}자/초 "
+              f"→ 시간 채우기는 TTS 속도로 계산한다 "
+              f"(레퍼런스 값은 스타일 설명에만 씀)")
+    _fill_density = dict(_density)
+    _fill_density["chars_per_sec"] = _tts_cps
+    _fill_density["ref_chars_per_sec"] = _ref_cps
+    _fill_density["tts_measured"] = _tts_known
+
+    print(f"[Shorts Density] 프롬프트 목표: {_tts_cps}자/초 "
+          f"(TTS 실측={_tts_known}), 장면당 {_scene_sec:.1f}초")
     pattern_text = _compact_reference(reference_summary, target_scene_sec=_scene_sec,
-                                      density=_density)
+                                      density=_fill_density)
     if not pattern_text:
         pattern_text = "(기본 패턴 사용: 훅→전개→연결→CTA)"
 
@@ -1981,16 +2071,17 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
     _per_scene = max(3.0, (duration - _gap * _n) / _n)
     # cap/floor은 프롬프트에 준 것과 같은 자릿수를 써야 한다. 여기서 별도 상수를 쓰면
     # '목표 52자'라 해놓고 40자로 잘라버리는 일이 된다(그게 실측 버그였다).
-    _cps = _density.get("chars_per_sec") or DENSITY_CPS_FALLBACK
+    _cps = _fill_density.get("chars_per_sec") or TTS_CPS_DEFAULT
     try:
         _cps = float(_cps)
     except (TypeError, ValueError):
-        _cps = DENSITY_CPS_FALLBACK
+        _cps = TTS_CPS_DEFAULT
     # _target: 그 장면에서 말해야 하는 분량(1초당 공백 제외 _cps자).
     # _cap   : 허용 상한. 비율은 항상 CAP_MAX_RATIO 하나로 통일한다
     #          (예전엔 여기만 1.11배라 프롬프트의 '초당 7자'와 어긋났다).
     _target = round(_per_scene * _cps)
-    _cap = max(40, min(240, round(_target * CAP_MAX_RATIO)))
+    _cap_ratio = cap_ratio_for(_cps)
+    _cap = max(40, min(240, round(_target * _cap_ratio)))
     # 원본이 '재료+양념을 한 문장에 몰아넣는' 밀집형 문법이면 문장당 상한을 올린다.
     # 실측: 신즈 '역대급 레시피'는 어미 조각(~ 준비해 주고)을 살리려면 45자+가 필요했는데
     # 30초 장면 상한(33자)에 잘려 전부 사라졌다. 상한을 올려도 시간 배정은 그대로라
@@ -2006,7 +2097,7 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
     for it in items:
         tx = _narration_of(it)
         if len(tx) > _cap:
-            trimmed = trim_narration_to_target(tx, _target, max_ratio=CAP_MAX_RATIO)
+            trimmed = trim_narration_to_target(tx, _target, max_ratio=_cap_ratio)
             # Cap이 빈 문자열로 자르면 조리 정보가 통째로 사라진다. 자르지 않고 되돌린다.
             if not trimmed:
                 print(f"[Shorts Cap] 자르다 빈 문자열이 될 수 있어 축약 취소 ({len(tx)}자 유지)")
@@ -2053,6 +2144,17 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
             raise
         except Exception as _fe:
             print(f"[Shorts Fill] 보강 실패(원본 유지): {str(_fe)[:160]}")
+            # stderr 는 로그가 섞이면 사라진다. 파일로 직접 남긴다.
+            try:
+                import traceback as _tb
+                import os as _os
+                _p = _os.path.join(_os.path.dirname(__file__), "_fill_traceback.txt")
+                with open(_p, "w", encoding="utf-8") as _fh:
+                    _fh.write(f"{type(_fe).__name__}: {_fe}\n\n")
+                    _tb.print_exc(file=_fh)
+                print(f"[Shorts Fill] traceback -> {_p}")
+            except Exception:
+                pass
 
 
     # 톤 rule 후처리: 브금 개그 / 자조 개그의 특징이 없으면 LLM 재시도 없이 지어 넣는다.
@@ -2292,4 +2394,274 @@ def refine_scene(scene, clips, topic="", category="recipe_short"):
         "subtitles": result.get("subtitles", []) or [],
         "sfx": result.get("sfx", ""),
         "mismatch_warning": result.get("mismatch_warning", ""),
+    }
+
+
+# ---------- 쇼핑 쇼츠: URL → AI 제품 인식 → 대본 3안 ----------
+
+def identify_product_from_images(images_bytes, page_text="", url="", max_images=3):
+    """상품 페이지 이미지(+텍스트)를 AI 로 읽어 제품 정보를 뽑는다.
+
+    왜 비전 쓰는가
+    ------------
+    사람이 제품명·강점을 손으로 옮겨 적는 단계가 병목이고 틀리기 쉽다.
+    상품 페이지의 대표 이미지만 있으면 AI 가 제품 종류·재질·용도를 보고
+    그대로 쓸 수 있는 '장면 묘사'까지 만들어 준다.
+
+    images_bytes : 상품 이미지 바이트 리스트 (선택)
+    page_text    : 상품 페이지에서 뽑은 텍스트 (선택, 이미지가 막혔을 때 보험)
+    """
+    _get_api_key()
+    has_img = bool(images_bytes)
+    if not has_img and not page_text:
+        raise ValueError("분석할 이미지도 텍스트도 없습니다.")
+
+    where = "상품 페이지 이미지" if has_img else "상품 페이지 텍스트"
+    if has_img:
+        img_note = f"\n아래 {len(images_bytes[:max_images])}장은 {where}에서 온 대표 이미지다."
+    else:
+        img_note = "\n이미지를 못 읽었으므로 아래 텍스트만 믿고 판단하라."
+
+    prompt = f"""
+다음 쇼핑 상품의 정보를 읽어내라. 과장하지 말고 이미지/텍스트에 있는 것만 써라.
+{img_note}
+
+[URL] {url or '(없음)'}
+[페이지 텍스트]
+{(page_text or '(추출 못함)')[:2500]}
+
+[출력 형식] 반드시 JSON만.
+{{
+  "product_name": "제품명 (브랜드 포함, 40자 이내)",
+  "product_type": "제품 종류 (예: 전기 프라이팬 / 무선 청소기)",
+  "one_liner": "한 줄 요약 (30자 이내)",
+  "selling_points": ["핵심 강점 1", "핵심 강점 2", "핵심 강점 3"],
+  "target": "이제품이 필요한 사람 (30자 이내)",
+  "visual_keywords": ["푸티지 검색용 한국어 키워드", "...", "..."],
+  "visual_description": "영문 B-roll 프롬프트 (제품이 쓰이는 실제 장면, 40단어 이내)",
+  "confidence": "high | medium | low"
+}}
+
+[주의]
+- 이미지로 확인 안 되는 스펙(정확한 용량·출력 등)은 지어내지 말고 selling_points 에 넣지 마라.
+- 확실하지 않으면 confidence 를 low 로 두고 일반적인 제품 묘사만 써라.
+""".strip()
+
+    result = _llm_run(prompt, images=list(images_bytes[:max_images]) if has_img else None,
+                      json_mode=True, max_output_tokens=2000)
+    if not isinstance(result, dict):
+        raise ValueError("제품 인식 결과가 올바른 JSON이 아닙니다.")
+    return result
+
+
+def _shop_axes_from_reference(reference_reports):
+    """레퍼런스 분석 결과 → 쇼핑 4축 힌트.
+
+    원본 인기 쇼츠의 말투/구조를 따라하게 만드는 핵심이다.
+    스타일 축 값이 있으면 그대로 쓰고, 없으면 톤만 약하게 유도한다.
+    """
+    if not reference_reports:
+        return None
+    from . import shop_prompts as sp
+    hook_map = {
+        "question": "curiosity_gap", "provocative": "problem_pain",
+        "empathy": "problem_pain", "number": "shock_number",
+        "contrast": "before_after", "bold": "bold_claim",
+    }
+    tone_map = {
+        "casual": "friend_blunt", "brutally_honest": "skeptical_reveal",
+        "sensory": "excited_first", "instruction": "expert_calm",
+        "polite": "polite_recommend", "energetic": "meme_fast",
+    }
+    cta_map = {
+        "save": "link_bio", "comment": "comment_dm",
+        "subscribe": "link_bio", "follow": "soft_recommend",
+    }
+    for rep in reference_reports:
+        if not isinstance(rep, dict):
+            continue
+        sa = rep.get("style_analysis")
+        if not isinstance(sa, dict):
+            sa = rep
+        hook = str(sa.get("hook_style") or "").lower()
+        tone = str(sa.get("tone_style") or "").lower()
+        cta = str(sa.get("cta_style") or "").lower()
+        resolved = {
+            "hook": next((v for k, v in hook_map.items() if k in hook), "random"),
+            "tone": next((v for k, v in tone_map.items() if k in tone), "random"),
+            "structure": "random",
+            "cta": next((v for k, v in cta_map.items() if k in cta), "random"),
+            "preset_id": "auto",
+            "preset_name": "레퍼런스 따라하기",
+        }
+        # 전부 random 이면 추종할 게 없으니 None 을 돌려 '자동 추천'으로 넘긴다
+        if all(resolved[k] == "random" for k in ("hook", "tone", "cta")):
+            continue
+        return resolved
+    return None
+
+
+def _shop_variant_payload(variant, idx, duration, product):
+    """LLM 이 준 한 안 → 기존 script/scenes 모양으로 변환.
+
+    프론트가 하나를 고르면 이 shape 으로 2단계(내용 구성)로 넘어간다.
+    """
+    sb = variant.get("storyboard") or []
+    script_list, scenes = [], []
+    _per = max(3.0, duration / max(1, len(sb)))
+    _t = 0.0
+    for i, s in enumerate(sb):
+        if not isinstance(s, dict):
+            continue
+        speaker = str(s.get("speaker") or "나레이터")
+        nar = str(s.get("narration_ko") or "").strip()
+        sub = str(s.get("subtitle_ko") or "").strip()
+        dur = float(s.get("duration_sec") or _per)
+        vis = s.get("visual") or {}
+        if not isinstance(vis, dict):
+            vis = {}
+        script_list.append({"speaker": speaker, "text": nar})
+        scenes.append({
+            "index": i + 1,
+            "section": str(s.get("section") or "MAIN"),
+            "time_start": round(_t, 1),
+            "time_end": round(_t + dur, 1),
+            "narration": nar,
+            "subtitle": sub,
+            # 고지 문구가 들어갈 장면 표시 (프론트가 자막으로 렌더)
+            "affiliate_disclosure": bool(s.get("affiliate_disclosure")),
+            "visual": {
+                "type": str(vis.get("type") or "stock_video"),
+                "keyword": str(vis.get("keyword") or product),
+                "description": str(vis.get("description") or ""),
+                "stock_query": str(vis.get("stock_query") or ""),
+                "filaming_guide": str(vis.get("filaming_guide") or ""),
+            },
+        })
+        _t += dur
+    return {
+        "label": str(variant.get("label") or f"{idx + 1}안"),
+        "title": str(variant.get("title") or ""),
+        "hook_line": str(variant.get("hook_line") or ""),
+        "script": script_list,
+        "scenes": scenes,
+        "total_duration": round(_t, 1),
+        "target_duration": duration,
+    }
+
+
+def create_shop_variants(product, selling_points="", target="",
+                         duration=30, preset_id="auto", hook_id="", tone_id="",
+                         structure_id="", cta_id="", reference_reports=None,
+                         product_images=None, extra_instructions="",
+                         variant_count=3, product_detail=None):
+    """쇼핑 대본 3안을 한 번의 LLM 호출로 생성한다.
+
+    product_detail
+        identify_product_from_images() 결과 dict. 있으면 제품명·강점을 사람이
+        옮겨 적지 않고 AI 가 본 것으로 사용한다(그래서 수동 칸이 필요 없다).
+    price
+        의도적으로 받지 않는다. 사용자가 정가/혜택을 지어내면 제휴 심사에서 위험하고,
+        실제 가격은 상품 페이지가 이미 보여 준다.
+
+    반환: {"variants": [...], "disclosure": "...", "axes": {...}}
+    각 variant 는 바로 2단계(내용 구성)에 쓸 수 있는 script/scenes 를 갖는다.
+    """
+    from . import shop_prompts as sp
+
+    if product_detail:
+        product = (product or product_detail.get("product_name") or "").strip()
+        selling_points = selling_points or "\n".join(
+            product_detail.get("selling_points") or [])
+        target = target or (product_detail.get("target") or "")
+
+    product = (product or "").strip()
+    if not product:
+        raise ValueError("제품을 인식하지 못했습니다. 상품 URL을 확인해 주세요.")
+    try:
+        duration = int(duration or 30)
+    except (TypeError, ValueError):
+        duration = 30
+    duration = max(10, min(duration, 90))
+    variant_count = max(1, min(int(variant_count or 3), 5))
+
+    # 프리셋이 'auto' 이고 레퍼런스가 있으면 레퍼런스 축을 따라간다
+    ref_axes = _shop_axes_from_reference(reference_reports) if preset_id in ("", "auto") else None
+    if ref_axes:
+        axes = sp.resolve_axes("auto", ref_axes["hook"], ref_axes["tone"],
+                               ref_axes["structure"], ref_axes["cta"])
+        axes["preset_name"] = ref_axes["preset_name"]
+    else:
+        axes = sp.resolve_axes(preset_id or "auto", hook_id, tone_id, structure_id, cta_id)
+
+    reference_block = ""
+    if reference_reports:
+        blocks = [_compact_reference(json.dumps(r, ensure_ascii=False)) for r in reference_reports
+                  if isinstance(r, dict)]
+        reference_block = "\\n".join(b for b in blocks if b)[:2500]
+
+    density_block = ""
+    try:
+        _d = resolve_speech_density(reference_reports or [])
+        if _d and _d.get("source") == "measured":
+            density_block = _density_block(_d, None, max(3.0, duration / 5))
+    except Exception:
+        density_block = ""
+
+    img_note = ""
+    if product_images:
+        try:
+            n = len(product_images)
+        except TypeError:
+            n = 0
+        if n:
+            img_note = ("\\n[제품 실제 이미지] 사용자가 제품 사진 "
+                        f"{n}장을 함께 제공한다. 묘사는 그 실물의 형태·색상·재질을 "
+                        "그대로 따라야 한다. 이미지에 없는 특징을 지어내지 말 것.")
+
+    prompt = sp.compose_shop_prompt(
+        product=product, selling_points=selling_points, target=target,
+        duration=duration, axes=axes, density_block=density_block,
+        extra_instructions=(extra_instructions + img_note).strip(),
+        reference_block=reference_block, variant_count=variant_count,
+        product_detail=product_detail,
+    )
+
+    raw = _llm_run(prompt, json_mode=True, max_output_tokens=4000)
+    data = None
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        raise ValueError("쇼핑 대본 생성 결과가 올바른 JSON이 아닙니다.")
+
+    raw_variants = data.get("variants")
+    if not isinstance(raw_variants, list) or not raw_variants:
+        # 스키마를 못 지킨 경우 단일 안으로进来的 것을 관대하게 받아준다
+        if data.get("storyboard"):
+            raw_variants = [{"label": "1안", **{k: v for k, v in data.items()
+                                                 if k in ("title", "hook_line")}}]
+        else:
+            raise ValueError("쇼핑 대본 3안을 생성하지 못했습니다. 다시 시도하세요.")
+
+    variants = []
+    for i, v in enumerate(raw_variants[:variant_count]):
+        if not isinstance(v, dict):
+            continue
+        payload = _shop_variant_payload(v, i, duration, product)
+        if payload["scenes"]:
+            variants.append(payload)
+    if not variants:
+        raise ValueError("스토리보드가 비어 있어 사용할 수 없습니다.")
+
+    return {
+        "variants": variants,
+        "disclosure": sp.COUPANG_DISCLOSURE,
+        "axes": axes,
+        "product": product,
+        "target_duration": duration,
     }

@@ -32,6 +32,7 @@ import yaml
 _SECRET_KEYS = (
     "gemini_api_key", "openai_api_key", "minimax_api_key", "fal_api_key",
     "kling_api_key", "seedream_api_key", "deepseek_api_key", "qwen_api_key",
+    "kie_api_key",
     "elevenlabs_api_key", "azure_speech_key", "cloudflare_api_token",
     "pexels_api_key", "pollinations_api_key", "tavily_api_key",
 )

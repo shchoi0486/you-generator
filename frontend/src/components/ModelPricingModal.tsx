@@ -1,21 +1,31 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { X, Loader2 } from 'lucide-react';
-import { api, type ProviderPricing, type ProviderKeyList } from '../services/api';
+import { api, type ProviderPricing, type ProviderKeyList, type LLMCostLedger } from '../services/api';
 import ProviderKeySections from './ProviderKeySections';
 
 /** 가격표는 백엔드 providers.yaml 이 단일 출처다(GET /providers/pricing).
  *  여기에는 값을 쓰지 않는다 — 예전엔 IMAGE_ROWS/VIDEO_ROWS 를 하드코딩했는데
  *  providers.yaml 과 별개로 살아남아 금액이 서로 어긋났다. */
 
-type TabId = 'image' | 'video' | 'tts' | 'scenario' | 'keys';
+type TabId = 'image' | 'video' | 'tts' | 'scenario' | 'usage' | 'keys';
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'image', label: '이미지' },
   { id: 'video', label: '영상' },
   { id: 'tts', label: 'TTS·대본' },
   { id: 'scenario', label: '시나리오' },
+  { id: 'usage', label: '사용량' },
   { id: 'keys', label: 'API 키' },
 ];
+
+/** 비용 원장의 op 태그를 사람이 읽는 이름으로. 없으면 원문 그대로. */
+const OP_LABEL: Record<string, string> = {
+  motion_prompt: '영어 i2v 프롬프트 만들기(사진 비전)',
+  stay_vision: '숙소 사진 인식(비전)',
+  travel_script: '여행 대본 생성',
+  template_extract: '템플릿 추출',
+};
+const opLabel = (op: string) => OP_LABEL[op] || op || '(미분류)';
 
 const krw = (usd: number, rate: number) => {
   const n = usd * rate;
@@ -50,6 +60,7 @@ const ModelPricingModal: React.FC<{
   const [tab, setTab] = React.useState<TabId>(initialTab);
   const [data, setData] = React.useState<ProviderPricing | null>(null);
   const [keyData, setKeyData] = React.useState<ProviderKeyList | null>(null);
+  const [cost, setCost] = React.useState<LLMCostLedger | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -65,6 +76,10 @@ const ModelPricingModal: React.FC<{
         const k = await api.getProviderKeys();
         if (alive) setKeyData(k);
       } catch { /* 키 목록은 선택 사항 */ }
+      try {
+        const c = await api.getLLMCost();
+        if (alive) setCost(c);
+      } catch { /* 사용량 원장은 선택 사항 */ }
     })();
     return () => { alive = false; };
   }, []);
@@ -250,6 +265,86 @@ const ModelPricingModal: React.FC<{
 
           {/* ── 시나리오 (실제 계산) ───────────────────────── */}
           {tab === 'scenario' && data && <ScenarioTab data={data} />}
+
+          {/* ── 사용량 (실측 원장) ─────────────────────────── */}
+          {tab === 'usage' && (
+            !cost ? (
+              <div className="flex items-center justify-center py-10 gap-2 text-gray-400">
+                <Loader2 size={16} className="animate-spin" />
+                <span className="text-xs font-bold">사용량을 불러오는 중...</span>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2.5 flex items-center justify-between">
+                  <p className="text-xs font-extrabold text-indigo-800">지금까지 누적 실제 비용</p>
+                  <p className="text-sm font-black text-indigo-700 tabular-nums">
+                    약 {cost.total_krw.toLocaleString()}원
+                    <span className="ml-1.5 text-[11px] font-bold text-indigo-400">(${cost.total_usd.toFixed(4)})</span>
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-[11px] font-black text-gray-500 uppercase tracking-wider mb-1.5">작업별 (op)</p>
+                  {cost.by_op.length === 0 ? (
+                    <p className="text-[11px] text-gray-400 bg-gray-50 border border-gray-100 rounded-lg px-3 py-2">
+                      아직 태그된 호출이 없습니다. 새로 생성하면 '프롬프트 만들기' 같은 작업별 비용이 여기에 쌓입니다.
+                    </p>
+                  ) : (
+                    <table className="w-full">
+                      <thead>
+                        <tr><Th>작업</Th><Th>호출</Th><Th>입력</Th><Th>출력</Th><Th>비용</Th></tr>
+                      </thead>
+                      <tbody>
+                        {cost.by_op.map((o) => (
+                          <tr key={o.op}>
+                            <Td className="font-bold text-gray-800">{opLabel(o.op)}</Td>
+                            <Td className="tabular-nums">{o.calls.toLocaleString()}</Td>
+                            <Td className="tabular-nums text-gray-500">{o.in.toLocaleString()}</Td>
+                            <Td className="tabular-nums text-gray-500">{o.out.toLocaleString()}</Td>
+                            <Td className="tabular-nums font-semibold">
+                              {krw(o.usd, cost.usd_krw)}
+                              <span className="ml-1 text-[10px] font-normal text-gray-400">(${o.usd.toFixed(4)})</span>
+                            </Td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                <div>
+                  <p className="text-[11px] font-black text-gray-500 uppercase tracking-wider mb-1.5">모델별</p>
+                  <table className="w-full">
+                    <thead>
+                      <tr><Th>모델</Th><Th>호출(성공/실패)</Th><Th>입력</Th><Th>출력</Th><Th>비용</Th></tr>
+                    </thead>
+                    <tbody>
+                      {cost.rows.map((r) => (
+                        <tr key={r.id}>
+                          <Td className="font-bold text-gray-800">{r.label}</Td>
+                          <Td className="tabular-nums text-gray-500">
+                            {r.calls.toLocaleString()}
+                            <span className="text-[10px]"> ({r.ok}/{r.failed})</span>
+                          </Td>
+                          <Td className="tabular-nums text-gray-500">{r.in.toLocaleString()}</Td>
+                          <Td className="tabular-nums text-gray-500">{r.out.toLocaleString()}</Td>
+                          <Td className="tabular-nums font-semibold">
+                            {krw(r.usd, cost.usd_krw)}
+                            <span className="ml-1 text-[10px] font-normal text-gray-400">(${r.usd.toFixed(4)})</span>
+                          </Td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <p className="text-[10px] text-gray-400 font-medium leading-relaxed">
+                  실패 호출(429·402·503)은 과금이 없어 비용 0으로 집계됩니다.
+                  원장은 백엔드 <span className="font-bold">data/llm_cost_ledger.json</span>에 쌓입니다.
+                </p>
+              </div>
+            )
+          )}
 
           {/* ── API 키 (설정 화면과 동일한 컴포넌트) ── */}
           {tab === 'keys' && (

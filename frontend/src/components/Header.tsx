@@ -1,30 +1,42 @@
 import React from 'react';
-import { 
-  ChevronRight, 
-  Plus, 
-  Save, 
-  CheckCircle2 
+import {
+  ChevronRight,
+  Plus,
+  Save,
+  CheckCircle2
 } from 'lucide-react';
+import { MENU_LABEL, findNavChild, type MenuId } from '../constants/nav';
 
 interface HeaderProps {
   activeMenu: string;
+  activeSub?: string | null;
   handleNewProject: () => void;
   handleSaveProject: () => void;
   isSaving: boolean;
 }
 
-const Header: React.FC<HeaderProps> = ({ 
-  activeMenu, 
-  handleNewProject, 
-  handleSaveProject, 
-  isSaving 
+const Header: React.FC<HeaderProps> = ({
+  activeMenu,
+  activeSub,
+  handleNewProject,
+  handleSaveProject,
+  isSaving
 }) => {
+  const menuLabel = MENU_LABEL[activeMenu as MenuId] ?? activeMenu;
+  const subLabel = activeSub ? findNavChild(activeMenu, activeSub)?.label : undefined;
+
   return (
     <header className="h-14 bg-white border-b border-gray-200 flex items-center px-8 z-10 justify-between">
       <div className="flex items-center gap-2 text-gray-400 text-sm">
         <span>Dashboard</span>
         <ChevronRight size={14} />
-        <span className="text-gray-900 font-medium">{activeMenu}</span>
+        <span className="text-gray-900 font-medium">{menuLabel}</span>
+        {subLabel && (
+          <>
+            <ChevronRight size={14} />
+            <span className="text-gray-900 font-medium">{subLabel}</span>
+          </>
+        )}
       </div>
       {(activeMenu === 'Home' || activeMenu === 'Editor') && (
         <div className="flex items-center gap-2">

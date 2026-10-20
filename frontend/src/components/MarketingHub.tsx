@@ -47,9 +47,21 @@ const TOOLS: Array<{
   },
 ];
 
-const MarketingHub: React.FC = () => {
-  const [tool, setTool] = React.useState<ToolId | null>(null);
+export type { ToolId };
+
+interface MarketingHubProps {
+  /** 사이드바 서브메뉴에서 도구를 직접 선택한 경우 */
+  initialTool?: ToolId | null;
+}
+
+const MarketingHub: React.FC<MarketingHubProps> = ({ initialTool = null }) => {
+  const [tool, setTool] = React.useState<ToolId | null>(initialTool);
   const active = TOOLS.find((t) => t.id === tool);
+
+  // 사이드바에서 다른 도구를 고르면 이쪽도 따라간다
+  React.useEffect(() => {
+    if (initialTool) setTool(initialTool);
+  }, [initialTool]);
 
   if (active) {
     const Icon = active.icon;

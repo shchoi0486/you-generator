@@ -30,6 +30,27 @@ _LOCK = threading.RLock()
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
+def sniff_image_mime(raw: bytes) -> str:
+    """이미지 바이트 앞부분으로 MIME을 판정한다.
+
+    왜 필요한가: 비전 어댑터가 전부 image/jpeg 로 하드코딩돼 있었다.
+    PNG 스크린샷을 jpeg 라고 속이면 모델이 사진을 못 보고 빈 배열을
+    뱉는다 (실측: /travel/analyze-images 400, 결과 []).
+    """
+    b = bytes(raw or b"")[:16]
+    if b.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if b.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if b.startswith(b"RIFF") and len(raw or b"") >= 12 and bytes(raw[8:12]) == b"WEBP":
+        return "image/webp"
+    if b.startswith(b"GIF87a") or b.startswith(b"GIF89a"):
+        return "image/gif"
+    if b.startswith(b"BM"):
+        return "image/bmp"
+    return "image/jpeg"
+
+
 class LLMError(RuntimeError):
     """프로바이더 호출 실패. 폴백 체인이 이걸 보고 다음 모델로 간다."""
 
@@ -158,10 +179,11 @@ class OpenAICompatAdapter:
                 parts.append({"type": "text", "text": str(prompt)})
             import base64 as _b64
             for raw in images:
+                mime = sniff_image_mime(raw)
                 parts.append({
                     "type": "image_url",
                     "image_url": {
-                        "url": f"data:image/jpeg;base64,{_b64.b64encode(raw).decode()}"
+                        "url": f"data:{mime};base64,{_b64.b64encode(raw).decode()}"
                     },
                 })
             msgs.append({"role": "user", "content": parts})
@@ -272,7 +294,7 @@ class GeminiAdapter:
             from google.genai import types as _t
             items: List[Any] = [_t.Part.from_text(text=full)]
             for raw in images:
-                items.append(_t.Part.from_bytes(data=raw, mime_type="image/jpeg"))
+                items.append(_t.Part.from_bytes(data=raw, mime_type=sniff_image_mime(raw)))
             parts = items
 
         try:
@@ -285,6 +307,8 @@ class GeminiAdapter:
             msg = str(e)
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                 raise LLMError(f"{self.model_id} 429 (할량 초과) — 다음 모델로 폴백")
+            if "timeout" in msg.lower() or "timed out" in msg.lower():
+                raise LLMError(f"{self.model_id} 5분 초과 — 다음 모델로 폴백")
             raise LLMError(f"{self.model_id} 실패: {msg[:180]}")
         self._grab_usage(resp)
         return _gem.response_text(resp)
@@ -305,12 +329,12 @@ def build(provider: Dict[str, Any], api_key: str):
 
 
 def _ledger(p: Dict[str, Any], ad: Optional[Any], *, ok: bool,
-            ms: int, error: str = "") -> None:
+            ms: int, error: str = "", op: str = "") -> None:
     """호출 결과를 비용 원장에 쌓는다. 원장 실패는 조용히 무시한다."""
     try:
         from . import llm_cost
         usage = getattr(ad, "last_usage", None) or {}
-        llm_cost.record(p, usage, ok=ok, ms=ms, error=error)
+        llm_cost.record(p, usage, ok=ok, ms=ms, error=error, op=op)
     except Exception:
         pass
 
@@ -326,13 +350,21 @@ def generate_chain(
     json_mode: bool = False,
     images: Optional[List[bytes]] = None,
     parse_json: bool = False,
+    op: str = "",
 ) -> Any:
     """providers 를 앞에서부터 시도한다. 전부 실패하면 마지막 사유를 낸다.
 
     앞의 하나가 '키 없음' 이면 조용히 건너뛴다(/ruins 를 낭비하지 않기 위해).
+    op: 비용 원장에 남길 작업 태그(예: "motion_prompt"). 비우면 모델 합계에만.
     """
     last = "사용 가능한 LLM 이 없습니다"
-    for p in providers:
+    # 503(서버 과부하)은 Google 도 "일시적"이라고 명시한다. 호출당 1회에 한해
+    # 15초 쉬고 같은 모델을 재시도한다. 429(할량)/402(잔액)는 쉬어도 안 풀리니
+    # 재시도하지 않는다. 전체 추가 대기는 최대 15초로 묶는다.
+    retried_503 = False
+    pending = list(providers or [])
+    while pending:
+        p = pending.pop(0)
         if not p.get("enabled", True):
             continue
         key_env = p.get("key_env")
@@ -359,7 +391,7 @@ def generate_chain(
             )
         except LLMError as e:
             ms = int((time.time() - t0) * 1000)
-            _ledger(p, ad, ok=False, ms=ms, error=str(e))
+            _ledger(p, ad, ok=False, ms=ms, error=str(e), op=op)
             last = f"{p.get('id')}: {e}"
             if getattr(e, "fatal", False):
                 # 잔액 0 같은 '사용자가 고쳐야 하는' 문제는 즉시 중단한다.
@@ -370,14 +402,19 @@ def generate_chain(
                     f"({'모델 관리에서 끄거나' if p.get('id') != providers[0].get('id') else '충전하면'} "
                     f"1순위로 다시 쓰입니다)",
                     fatal=True) from e
+            if "503" in str(e) and not retried_503:
+                retried_503 = True
+                print(f"[LLM] {p.get('id')} 503 과부하 → 15초 후 1회 재시도")
+                time.sleep(15)
+                pending.insert(0, p)
             continue
         except Exception as e:
             ms = int((time.time() - t0) * 1000)
-            _ledger(p, ad, ok=False, ms=ms, error=f"{type(e).__name__}: {e}")
+            _ledger(p, ad, ok=False, ms=ms, error=f"{type(e).__name__}: {e}", op=op)
             last = f"{p.get('id')}: {type(e).__name__} {str(e)[:140]}"
             continue
         ms = int((time.time() - t0) * 1000)
-        _ledger(p, ad, ok=True, ms=ms)
+        _ledger(p, ad, ok=True, ms=ms, op=op)
         if not (out or "").strip():
             last = f"{p.get('id')}: 빈 응답"
             continue

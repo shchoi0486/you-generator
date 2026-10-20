@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import time
 from typing import Any, Dict, Optional
@@ -253,44 +254,124 @@ def _harvest_fal(data: Dict[str, Any], p: Dict[str, Any], seconds: int) -> Optio
     return url, None
 
 
+# Veo on the Gemini API only accepts 4/6/8-second clips.
+_GEMINI_VEO_SECONDS = (4, 6, 8)
+
+
+def _gemini_veo_seconds(seconds) -> int:
+    try:
+        want = float(seconds)
+    except (TypeError, ValueError):
+        want = 6.0
+    return min(_GEMINI_VEO_SECONDS, key=lambda v: abs(v - want))
+
+
+def _gemini_aspect(ar) -> str:
+    """Veo 는 9:16 / 16:9 만 받는다.
+
+    숏폼 기본은 9:16 이다. 1:1·3:4 를 넘기면 400 이므로 세로로 맞춘다.
+    """
+    a = str(ar or "9:16")
+    return "16:9" if a.startswith("16:9") else "9:16"
+
+
+def _gemini_veo_harvest(resp: Dict[str, Any], key: str):
+    """완료된 operation 응답에서 영상 URL 을 뽑아 내려받는다."""
+    # 성공 형태: response.generateVideoResponse.generatedSamples[0].video.uri
+    samples = (((resp.get("response") or {}).get("generateVideoResponse") or {})
+               .get("generatedSamples") or [])
+    url = None
+    for smp in samples:
+        v = (smp or {}).get("video") or {}
+        if v.get("uri"):
+            url = v["uri"]
+            break
+    if not url:
+        # 방어적 폴백 (문서 버전 차이로 키 구조가 달라질 수 있다)
+        for v in ((resp.get("response") or {}).get("videos") or []):
+            if isinstance(v, dict) and (v.get("uri") or v.get("gcsUri")):
+                url = v.get("uri") or v.get("gcsUri")
+                break
+    if not url:
+        keys = sorted((resp.get("response") or {}).keys())[:8]
+        return None, f"Veo 응답에 영상이 없음(키: {keys})"
+    try:
+        g = requests.get(url, headers={"x-goog-api-key": key}, timeout=300)
+    except Exception as e:
+        return None, f"영상 다운로드 실패 {type(e).__name__}: {e}"
+    if g.ok and len(g.content) > 2000:
+        return None, g.content
+    return None, f"영상 다운로드 HTTP {g.status_code}: {g.text[:160]}"
+
+
 def _adapter_google_veo_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: int,
                             **kw) -> Optional[str]:
-    """Google Gemini API 의 Veo (직접 경로).
+    """Google Gemini API 의 Veo (직접 경로). fal 보다 중개 수수료가 없다.
 
-    fal 과 같은 $0.05/초 라 중개 수수료가 없다. 키가 GEMINI_API_KEY 하나면 된다.
-    generateContent 로 동영상을 만들고, 롱폼은 파일 API 로 받아온다.
+    문서(ai.google.dev/gemini-api/docs/veo, 2026-10-17 조회):
+      POST {base}/models/{model}:predictLongRunning   (헤더 x-goog-api-key)
+      본문 instances[0] = {prompt, image:{bytesBase64Encoded, mimeType}}
+           parameters   = {aspectRatio, resolution, durationSeconds}
+      응답 = {name: "models/.../operations/..."}  → GET {base}/{name} 로 done 폴링
+      완료 시 .response.generateVideoResponse.generatedSamples[0].video.uri 다운로드.
+
+    주의: image.inlineData 는 이 모델이 400 으로 거부한다. 반드시 bytesBase64Encoded.
+    Veo 는 4/6/8초만 지원하므로 초를 가장 가까운 값으로 맞춘다.
     """
     key = registry.resolve_key(p)
     if not key or not requests:
         return None, "gemini_api_key 없음"
-    model = p.get("model_ref") or "veo-3.1-generate-001"
+    model = p.get("model_ref") or "veo-3.1-lite-generate-preview"
     b, mime = _load_ref(image_ref)
-    parts = [
-        {"text": prompt or "부드러운 카메라 이동, 자연스러운 움직임"},
-        {"inline_data": {"mime_type": mime, "data": base64.b64encode(b).decode()}},
-    ]
-    ep = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    payload = {"instances": [{"prompt": {"parts": parts}}],
-               "parameters": {"aspectRatio": (p.get("res") or "720p")[:4] if p.get("res") else "16:9",
-                              "durationSeconds": seconds}}
+    base = "https://generativelanguage.googleapis.com/v1beta"
+    body = {
+        "instances": [{
+            "prompt": prompt or "부드러운 카메라 이동, 자연스러운 움직임",
+            "image": {"bytesBase64Encoded": base64.b64encode(b).decode("ascii"),
+                      "mimeType": mime or "image/png"},
+        }],
+        "parameters": {
+            "aspectRatio": _gemini_aspect(kw.get("aspect_ratio") or p.get("aspect_ratio")),
+            "resolution": (kw.get("res") or p.get("res") or "720p"),
+            "durationSeconds": _gemini_veo_seconds(
+                kw.get("duration_seconds") or seconds),
+        },
+    }
+    hdr = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    t0 = time.time()
     try:
-        r = requests.post(ep, params={"key": key}, json=payload, timeout=600)
+        r = requests.post(f"{base}/models/{model}:predictLongRunning",
+                          headers=hdr, json=body, timeout=120)
     except Exception as e:
-        return None, f"Veo 요청 실패 {type(e).__name__}: {e}"
+        return None, f"Veo 제출 실패 {type(e).__name__}: {e}"
     if r.status_code != 200:
-        return None, f"Veo HTTP {r.status_code}: {r.text[:160]}"
-    j = r.json()
-    for cand in (j.get("candidates") or []):
-        for part in ((cand.get("content") or {}).get("parts") or []):
-            vd = part.get("videoData") or part.get("video_data")
-            if vd and (vd.get("data") or vd.get("uri")):
-                if vd.get("data"):
-                    return None, base64.b64decode(vd["data"])   # 아래에서 (None, bytes) 로 사용
-                if vd.get("uri"):
-                    g = requests.get(vd["uri"], params={"key": key}, timeout=180)
-                    if g.ok and len(g.content) > 2000:
-                        return None, g.content
-    return None, "Veo 응답에 영상이 없음(할량/지역/미지원 가능)"
+        return None, f"Veo 제출 HTTP {r.status_code}: {r.text[:200]}"
+    try:
+        op = r.json()
+    except Exception:
+        return None, f"Veo 제출 응답 비-JSON: {r.text[:160]}"
+    if op.get("error"):
+        return None, f"Veo 오류: {str(op.get('error'))[:200]}"
+    name = op.get("name")
+    if not name:
+        return _gemini_veo_harvest(op, key)   # 동기 응답(드묾)
+
+    max_wait = int(kw.get("max_wait", 900))   # 15분. Veo 는 8초 클립도 오래 걸린다.
+    while time.time() - t0 < max_wait:
+        time.sleep(5)
+        try:
+            s = requests.get(f"{base}/{name}",
+                             headers={"x-goog-api-key": key}, timeout=30)
+        except Exception:
+            continue
+        if not s.ok:
+            return None, f"Veo 상태 조회 HTTP {s.status_code}"
+        sj = s.json()
+        if sj.get("error"):
+            return None, f"Veo 오류: {str(sj.get('error'))[:200]}"
+        if sj.get("done"):
+            return _gemini_veo_harvest(sj, key)
+    return None, f"시간 초과({max_wait}초). operation={name}"
 
 
 def _adapter_direct_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: int,
@@ -366,6 +447,275 @@ def _adapter_direct_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: i
     return None, f"시간 초과({max_wait}초). task {task}"
 
 
+# ── KIE (집계·리셀러) ────────────────────────────────────────────
+# 문서(docs.kie.ai, 2026-10-17 조회):
+#   POST https://api.kie.ai/api/v1/jobs/createTask   {model, callBackUrl, input}
+#     -> {"code":200,"data":{"taskId":"..."}}   (오류도 HTTP 200 + body code)
+#   GET  https://api.kie.ai/api/v1/jobs/recordInfo?taskId=...
+#     data.state: waiting|success|fail, data.resultJson 은 '문자열' JSON
+#     (예: "{\"resultUrls\":[\"https://...mp4\"]}")
+#   이미지는 공개 http(s) URL 만 받는다(Veo 는 ^https?:// 강제). 로컬 파일이면
+#   업로드 API 로 먼저 호스팅한다(24시간 후 삭제 — 생성에는 충분).
+_KIE_SUBMIT = "https://api.kie.ai/api/v1/jobs/createTask"
+_KIE_STATUS = "https://api.kie.ai/api/v1/jobs/recordInfo?taskId={task_id}"
+_KIE_UPLOAD = "https://kieai.redpandaai.co/api/file-stream-upload"
+_KIE_DOWNLOAD = "https://api.kie.ai/api/v1/common/download-url"
+
+
+def _shrink_for_kie(b: bytes, mime: str) -> tuple:
+    """KIE 입력 이미지를 규격에 맞춘다. (bytes, mime) 반환.
+
+    - KIE가 받는 형식은 jpeg/png/webp 뿐이다. HEIC 등은 JPEG으로 변환한다.
+      형식이 달라도 업로드는 되지만 생성 단계에서 죽는다(Internal Error급).
+    - 10MB 상한을 넘으면 긴 변 2048px·JPEG q85로 줄인다 (대개 2MB 안팎).
+    - 초대형 원본(긴 변 2048 초과)은 무조건 줄인다. 720p 출력에는 충분하고,
+      초대형은 생성 워커를 죽일 수 있다(Internal Error급 실패).
+    """
+    try:
+        from PIL import Image as _PI
+        import io as _io
+        ok_type = str(mime or "").lower() in ("image/jpeg", "image/png",
+                                              "image/webp")
+        im = _PI.open(_io.BytesIO(b)).convert("RGB")
+        w, h = im.size
+        long_side = max(w, h)
+        too_big = len(b or b"") > 9 * 1024 * 1024
+        if ok_type and long_side <= 2048 and not too_big:
+            return b, mime
+        if long_side > 2048:
+            nw = max(1, int(round(w * 2048 / long_side)))
+            nh = max(1, int(round(h * 2048 / long_side)))
+            im = im.resize((nw, nh), _PI.LANCZOS)
+        buf = _io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        nb = buf.getvalue()
+        print(f"[KIE] 이미지 변환 업로드 ({len(b) // 1024}KB {mime} "
+              f"{w}x{h} -> {len(nb) // 1024}KB image/jpeg "
+              f"{im.size[0]}x{im.size[1]})")
+        return nb, "image/jpeg"
+    except Exception as e:
+        print(f"[KIE] 이미지 변환 실패, 원본 사용: {e}")
+        return b, mime
+
+
+def _kie_upload(key: str, image_ref, upload_url: str) -> tuple:
+    """로컬 이미지를 KIE 에 올려 공개 URL 을 받는다. (url, err).
+
+    이미 http(s) URL 이면 그대로 쓴다(업로드 낭비 방지).
+    """
+    if isinstance(image_ref, str) and image_ref.startswith(("http://", "https://")):
+        return image_ref, ""
+    b, mime = _load_ref(image_ref)
+    b, mime = _shrink_for_kie(b, mime)
+    ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime, "png")
+    name = f"i2v_{int(time.time() * 1000)}.{ext}"
+    try:
+        r = requests.post(
+            upload_url,
+            headers={"Authorization": f"Bearer {key}"},
+            files={"file": (name, b, mime or "image/png")},
+            data={"uploadPath": "images/i2v", "fileName": name},
+            timeout=120)
+    except Exception as e:
+        return "", f"KIE 이미지 업로드 실패 {type(e).__name__}: {e}"
+    if not r.ok:
+        return "", f"KIE 이미지 업로드 HTTP {r.status_code}: {r.text[:160]}"
+    try:
+        j = r.json()
+    except Exception:
+        return "", "KIE 업로드 응답 비-JSON"
+    d = j.get("data") or {}
+    url = d.get("downloadUrl") or d.get("fileUrl") or d.get("url")
+    if not url:
+        return "", f"KIE 업로드 응답에 URL 없음(키: {sorted(j.keys())[:6]})"
+    # 업로드 URL이 생성 워커에서 실제로 읽히는지 미리 확인한다.
+    # 여기서 막히면 작업 접수 후 생성 단계에서 죽는다(Internal Error급).
+    try:
+        _chk = requests.get(url, timeout=30, stream=True)
+        _first = next(_chk.iter_content(65536), b"")
+        _chk.close()
+        if not _chk.ok or not _first:
+            return "", (f"KIE 업로드 URL에 접근할 수 없습니다 "
+                        f"(HTTP {_chk.status_code}). 잠시 후 다시 시도하세요.")
+    except Exception as e:
+        return "", f"KIE 업로드 URL 확인 실패 {type(e).__name__}: {e}"
+    return url, ""
+
+
+def _kie_result_url(data: Dict[str, Any]) -> str:
+    """recordInfo 의 data 에서 영상 URL 을 뽑는다(resultJson 은 문자열 JSON)."""
+    obj = None
+    rj = data.get("resultJson")
+    if isinstance(rj, dict):
+        obj = rj
+    elif isinstance(rj, str) and rj.strip():
+        try:
+            obj = json.loads(rj)
+        except Exception:
+            obj = None
+    if not isinstance(obj, dict):
+        obj = {}
+    info = data.get("info") if isinstance(data.get("info"), dict) else {}
+    for src in (obj, info, data):
+        urls = src.get("resultUrls") or src.get("result_urls")
+        if isinstance(urls, list) and urls:
+            return urls[0]
+        one = src.get("resultUrl") or src.get("videoUrl") or src.get("url")
+        if isinstance(one, str) and one:
+            return one
+    return ""
+
+
+def _kie_fetch(url: str) -> Optional[bytes]:
+    try:
+        g = requests.get(url, timeout=300)
+        if g.ok and len(g.content) > 2000:
+            return g.content
+    except Exception:
+        pass
+    return None
+
+
+def _kie_download_url(key: str, url: str) -> str:
+    """생성물 URL → 임시 다운로드 링크(20분 유효). /api/v1/common/download-url."""
+    try:
+        r = requests.post(f"{_KIE_DOWNLOAD}",
+                          headers={"Authorization": f"Bearer {key}",
+                                   "Content-Type": "application/json"},
+                          json={"url": url}, timeout=30)
+        j = r.json()
+        if j.get("code") == 200 and isinstance(j.get("data"), str):
+            return j["data"]
+    except Exception:
+        pass
+    return ""
+
+
+def _kie_download(data: Dict[str, Any], key: str = "") -> Optional[str]:
+    url = _kie_result_url(data)
+    if not url:
+        return None, f"KIE 결과에 URL 없음(키: {sorted(data.keys())[:8]})"
+    got = _kie_fetch(url)
+    if got is not None:
+        return url, got
+    # resultUrls 직접 다운로드가 막힌 경우: 임시 링크로 변환해서 다시 시도.
+    if key:
+        alt = _kie_download_url(key, url)
+        if alt:
+            got = _kie_fetch(alt)
+            if got is not None:
+                return alt, got
+    return url, None
+
+
+def _adapter_kie_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: int,
+                     **kw) -> Optional[str]:
+    """KIE.ai 통합 큐 API. providers.yaml 로 모델·입력필드를 바꾼다.
+
+    설정 키: model_ref, input(dict), image_field, image_is_list, prompt_field,
+             duration_field, allowed_seconds, submit_url, status_url_template,
+             upload_url, call_back_url.
+    """
+    key = registry.resolve_key(p)
+    if not key or not requests:
+        return None, f"{p.get('key_env') or 'kie_api_key'} 없음"
+    model = p.get("model_ref") or ""
+    if not model:
+        return None, "model_ref 없음(providers.yaml 에 KIE 모델명 필요)"
+
+    url_img, err = _kie_upload(key, image_ref, p.get("upload_url") or _KIE_UPLOAD)
+    if err:
+        return None, err
+
+    inp: Dict[str, Any] = dict(p.get("input") or {})
+    pr_field = p.get("prompt_field", "prompt")
+    if pr_field and (prompt or ""):
+        inp[pr_field] = prompt
+    img_field = p.get("image_field") or "image_urls"
+    inp[img_field] = [url_img] if p.get("image_is_list") else url_img
+
+    dfield = p.get("duration_field")
+    if dfield:
+        allowed = p.get("allowed_seconds") or []
+        val: Any = seconds
+        if allowed:
+            try:
+                val = min(allowed, key=lambda v: abs(float(v) - float(seconds or allowed[0])))
+            except (TypeError, ValueError):
+                val = allowed[0]
+        inp[dfield] = val
+    if p.get("res") and "resolution" not in inp:
+        inp["resolution"] = p["res"]
+
+    body: Dict[str, Any] = {"model": model, "input": inp}
+    if p.get("call_back_url"):
+        body["callBackUrl"] = p["call_back_url"]
+    try:
+        _iu = str(inp.get(img_field) or "")
+        _ihost = _iu.split("/")[2] if "://" in _iu else _iu[:24]
+    except Exception:
+        _ihost = "?"
+    print(f"[KIE] submit model={model} duration={inp.get(dfield, '?')} "
+          f"res={inp.get('resolution', '?')} img={_ihost} "
+          f"prompt_len={len(prompt or '')}")
+    hdr = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    submit = p.get("submit_url") or _KIE_SUBMIT
+    t0 = time.time()
+    try:
+        r = requests.post(submit, headers=hdr, json=body, timeout=120)
+    except Exception as e:
+        return None, f"KIE 제출 실패 {type(e).__name__}: {e}"
+    if not r.ok:
+        return None, f"KIE 제출 HTTP {r.status_code}: {r.text[:200]}"
+    try:
+        j = r.json()
+    except Exception:
+        return None, f"KIE 제출 응답 비-JSON: {r.text[:160]}"
+    code = j.get("code")
+    if code not in (200, None):
+        return None, f"KIE 오류 {code}: {str(j.get('msg') or j)[:200]}"
+    d0 = j.get("data") or {}
+    task = d0.get("taskId") or d0.get("task_id") or j.get("taskId")
+    if not task:
+        return _kie_download(d0, key)   # 동기 응답(드묾)
+
+    st_url = (p.get("status_url_template") or _KIE_STATUS).format(id=task, task_id=task)
+    max_wait = int(kw.get("max_wait", 900))   # 15분
+    while time.time() - t0 < max_wait:
+        time.sleep(5)
+        try:
+            s = requests.get(st_url, headers={"Authorization": f"Bearer {key}"}, timeout=30)
+        except Exception:
+            continue
+        if not s.ok:
+            return None, f"KIE 상태 조회 HTTP {s.status_code}"
+        try:
+            sj = s.json()
+        except Exception:
+            continue
+        scode = sj.get("code")
+        if scode not in (200, None):
+            return None, f"KIE 상태 오류 {scode}: {str(sj.get('msg') or '')[:160]}"
+        data = sj.get("data") or {}
+        state = str(data.get("state") or "").lower()
+        if state in ("success", "succeeded", "completed"):
+            return _kie_download(data, key)
+        if state in ("fail", "failed", "error"):
+            _fc = str(data.get("failCode") or "")
+            _fm = str(data.get("failMsg") or "")
+            print(f"[KIE] task fail taskId={task} failCode={_fc} "
+                  f"failMsg={_fm[:300]}")
+            if _fc == "402":
+                _hint = "KIE 크레딧 부족. 충전 후 재시도하세요."
+            elif _fc in ("400", "422"):
+                _hint = "요청 파라미터/이미지 문제. 다른 사진으로 시도해 보세요."
+            else:
+                _hint = "KIE 일시 장애 가능. 잠시 후 재시도하세요."
+            return None, (f"생성 실패(task {task}, 코드 {_fc or '?'}): "
+                          f"{(_fm or '상세 없음')[:120]} / {_hint}")
+    return None, f"시간 초과({max_wait}초). KIE taskId={task}"
+
+
 # 반환 규약: 어댑터는 (video_url | None, bytes | detail) 를 돌려준다.
 #   - 성공: (url, bytes) 또는 (None, bytes)  ← 둘 중 하나는 반드시 채워진다
 #   - 실패: (None, "사유 문자열")
@@ -373,6 +723,7 @@ I2V_ADAPTERS = {
     "fal_i2v": _adapter_fal_i2v,
     "veo_google_i2v": _adapter_google_veo_i2v,
     "direct_i2v": _adapter_direct_i2v,
+    "kie_i2v": _adapter_kie_i2v,
 }
 
 
@@ -412,8 +763,13 @@ def generate_i2v(image_ref, output_path: str, *, provider_id: str, prompt: str =
         with open(output_path, "wb") as f:
             f.write(data)
         registry.mark_health(p["id"], True)
-        cost = float(p.get("cost_per_sec") or 0) * seconds
-        print(f"[i2v] {p['id']} 성공 {time.time() - t0:.1f}s ${cost:.3f} -> {os.path.basename(output_path)}")
+        cps = p.get("cost_per_sec")
+        if cps is None:
+            print(f"[i2v] {p['id']} 성공 {time.time() - t0:.1f}s 가격 미측정 "
+                  f"-> {os.path.basename(output_path)}")
+        else:
+            print(f"[i2v] {p['id']} 성공 {time.time() - t0:.1f}s "
+                  f"${float(cps) * seconds:.3f} -> {os.path.basename(output_path)}")
         return output_path
     if url and isinstance(url, str) and url.startswith(("http://", "https://")):
         # 바이트를 못 받았지만 URL 이 있으면 내려받아 본다.

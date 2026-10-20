@@ -307,32 +307,81 @@ video:
   # ── BYOK i2v (사용자 키 등록 → 실제 사용 가능) ──────────
   # adapter 가 있으면 i2v_router.I2V_ADAPTERS 로 실제 호출된다.
   # model_ref(중개) 또는 submit_url(직접) 만 채우면 코드를 안 고쳐도 새 제공자가 붙는다.
+  #
+  # 가성비 순서 (2026-10-17 fal.ai/pricing 실측 조회)
+  #   H3 Max Turbo i2v  $0.025/초  = $1당 40초  ← 압도적 1위
+  #   H3 Max i2v        $0.05/초
+  #   Veo 3.1 Lite      $0.05/초 (720p)
+  #   Kling 2.5 Turbo   $0.07/초
+  #   Veo 3.1 Fast      $0.10/초
+  #   Veo 3.1 Standard  $0.40/초 (마진 파괴 — 화면에서 경고)
+  # Seedance 2.0 은 토큰 과금이라 실효 720p 약 $0.30/초 → 넣지 않는다.
+  minimax_h3_turbo_i2v:
+    label: "H3 Max Turbo (가성비 1위)"
+    adapter: fal_i2v
+    modes: [i2v]
+    model_ref: "minimax/h3-max-turbo/image-to-video"
+    cost_per_sec: 0.025
+    price_verified: "2026-10-17 (fal.ai/pricing)"
+    res: "720p"
+    max_sec: 8
+    key_env: fal_api_key
+    key_hint: "https://fal.ai/dashboard/keys"
+    quality: 76
+    speed: fast
+    enabled: false
+    byok: true
+    recommended: true
+    notes: >
+      $1당 40초. 30초 편 약 $0.75. 품질은 최상위급은 아니지만 가성비로는
+      2위(H3 Max·Veo Lite)의 절반 가격이다. 기본값으로 둘 가치가 있다.
+
+  minimax_h3_max_i2v:
+    label: "H3 Max (가성비 2위)"
+    adapter: fal_i2v
+    modes: [i2v]
+    model_ref: "minimax/h3-max/image-to-video"
+    cost_per_sec: 0.05
+    price_verified: "2026-10-17 (fal.ai/pricing)"
+    res: "720p"
+    max_sec: 8
+    key_env: fal_api_key
+    key_hint: "https://fal.ai/dashboard/keys"
+    quality: 80
+    speed: medium
+    enabled: false
+    byok: true
+    notes: "Turbo 의 2배 가격. Turbo 화질이 부족할 때."
+
   veo_3_1_lite:
     label: "Veo 3.1 Lite"
     adapter: fal_i2v
     modes: [i2v]
     model_ref: "fal-ai/veo3.1/lite/image-to-video"
     cost_per_sec: 0.05
+    price_verified: "2026-10-17 (fal.ai/pricing, 720p)"
     res: "720p"
     max_sec: 8
     key_env: fal_api_key
     key_hint: "https://fal.ai/dashboard/keys"
-    quality: 78
+    quality: 80
     speed: medium
     enabled: false
     byok: true
-    recommended: true
     notes: >
-      i2v 최저가. 8초 제한. fal 경유 시 이미지 URL 이 공개 접근 가능해야 한다.
+      Veo 계열 최저가. 물결·구름·자연광 표현이 강하다. 8초 제한.
+      fal 경유 시 이미지 URL 이 공개 접근 가능해야 한다.
       로컬 이미지면 data URI 를 쓴다(일부 모델 미지원 → 실패하면 직접 경로 사용).
 
   veo_3_1_lite_direct:
-    label: "Veo 3.1 Lite (직접)"
+    label: "Veo 3.1 Lite (Google 직접)"
     adapter: veo_google_i2v
     modes: [i2v]
-    model_ref: "veo-3.1-generate-001"
+    model_ref: "veo-3.1-lite-generate-preview"
     cost_per_sec: 0.05
+    price_verified: "2026-10-17 (ai.google.dev/gemini-api/docs/pricing, 720p)"
     res: "720p"
+    aspect_ratio: "9:16"
     max_sec: 8
     key_env: gemini_api_key
     key_hint: "https://aistudio.google.com/apikey"
@@ -342,8 +391,29 @@ video:
     byok: false
     hidden: false
     notes: >
-      fal 과 같은 단가($0.05/초)인데 중개 수수료가 없다. 이미 가진 Google 키로
-      동작하므로 '영상까지 하고 싶은데 새 키는 만들고 싶지 않다'면 이쪽.
+      Google Gemini API 직접 경로(predictLongRunning). 이미 가진 Gemini 키
+      하나로 동작하며 fal 중개 수수료가 없다. Veo 는 4/6/8초만 지원한다.
+      image.inlineData 는 400 으로 거부되므로 bytesBase64Encoded 로 보낸다.
+
+  veo_3_1_fast_direct:
+    label: "Veo 3.1 Fast (Google 직접)"
+    adapter: veo_google_i2v
+    modes: [i2v]
+    model_ref: "veo-3.1-fast-generate-preview"
+    cost_per_sec: 0.10
+    price_verified: "2026-10-17 (ai.google.dev/gemini-api/docs/pricing, 720p)"
+    res: "720p"
+    aspect_ratio: "9:16"
+    max_sec: 8
+    key_env: gemini_api_key
+    key_hint: "https://aistudio.google.com/apikey"
+    quality: 84
+    speed: medium
+    enabled: false
+    byok: false
+    hidden: false
+    notes: >
+      Lite 의 2배 가격. 화질이 더 필요할 때만. fal 경유 없이 같은 키로 동작한다.
 
   veo_3_1_fast_720p:
     label: "Veo 3.1 Fast 720p"
@@ -523,6 +593,271 @@ video:
     byok: true
     notes: "10초까지. submit/status URL 은 실제 문서에서 확인 필요(베타라 바뀔 수 있다)."
 
+  # ── KIE (집계·리셀러) ──────────────────────────────────────
+  # 키: 설정 화면에 등록하거나, 프로젝트 루트의 .env.local 에
+  #     KIE_API_KEY=...  (key_env: kie_api_key) 로 넣어도 된다.
+  # 실측 조회 2026-10-17 (docs.kie.ai): POST /api/v1/jobs/createTask {model,input}
+  #   -> data.taskId, GET /api/v1/jobs/recordInfo?taskId= 폴링(data.state).
+  #   결과는 data.resultJson 안의 '문자열' JSON(resultUrls). 어댑터가 파싱한다.
+  # 이미지는 공개 http(s) URL 만 허용(Veo 는 ^https?:// 강제) → 어댑터가 로컬
+  #   파일을 KIE 업로드 API 로 먼저 호스팅한다(24시간 후 삭제, 생성엔 충분).
+  # 주의: Veo 프롬프트는 영어만 허용(한글이면 400). 우리 i2v 프롬프트는 영어다.
+  # 가격 출처: KIE 는 '영상당 크레딧' 과금(1크레딧=$0.005)이라 초당 환산은
+  #   길이 가정에 의존한다. cost_per_sec 는 표기를 위해 환산한 값이며 실측 전이다.
+  kie_veo_3_1_lite:
+    label: "Veo 3.1 Lite (KIE)"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "veo-3-1"
+    input:
+      model: "veo3_lite"          # Lite 티어 (Fast 는 veo3_fast)
+      aspect_ratio: "9:16"
+      resolution: "720p"
+    image_field: "image_urls"
+    image_is_list: true
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: [4, 6, 8]
+    cost_per_sec: 0.019
+    price_verified: "2026-10-17 (kie.ai/veo-3-1: 720p 30크레딧≈$0.15/영상, 1크레딧=$0.005) — 초 미표기, 8초 가정 시 $0.019/s"
+    res: "720p"
+    max_sec: 8
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 78
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      Google 정가($0.05/s=₩276/8초 대비)보다 싸다고 주장하는 경로(영상당 과금).
+      실제 초당 환산은 실호출로 확인해야 한다. 프롬프트 영어 필수.
+
+  kie_veo_3_1_fast:
+    label: "Veo 3.1 Fast (KIE)"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "veo-3-1"
+    input:
+      model: "veo3_fast"
+      aspect_ratio: "9:16"
+      resolution: "720p"
+    image_field: "image_urls"
+    image_is_list: true
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: [4, 6, 8]
+    cost_per_sec: 0.05
+    price_verified: "2026-10-17 (kie.ai/v3-api-pricing: $0.40/8초 = 80크레딧)"
+    res: "720p"
+    max_sec: 8
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 84
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      영상당 $0.40(8초) = $0.05/s. Google 직접 Fast($0.10/s)의 절반,
+      Google 직접 Lite($0.05/s)와 '같은' 값이다(±).
+      프롬프트 영어 필수.
+
+  kie_seedance_2_5:
+    label: "Seedance 2.5 (KIE)"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "bytedance/seedance-2-5"
+    input:
+      resolution: "720p"
+    image_field: "first_frame_url"    # 첫 프레임 i2v 는 단일 URL
+    image_is_list: false
+    prompt_field: "prompt"
+    cost_per_sec: 0.315
+    price_verified: "2026-10-17 (KIE Seedance 2.5 720p ≈$0.315/s)"
+    res: "720p"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 90
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      KIE 경유 Seedance 2.5. fal($0.473/s)보다 ~33% 저렴. 첫 프레임 i2v 는
+      first_frame_url 단일 필드를 쓴다(fal 과 스키마가 다름).
+
+  # ── KIE, 추가 모델 (슬러그 확정 · 가격 미측정) ─────────────────
+  # 슬러그/입력 필드는 docs.kie.ai 모델 문서(2026-10-17)에서 확인했다.
+  # 단가는 KIE 가 '영상당 크레딧'이라 초당 환산 근거가 없어 비워 둔다 →
+  # cost_per_sec 없음 = 화면에 '미측정' 으로 표시(0원으로 오해하지 않게).
+  kie_kling_3_0_omni:
+    label: "Kling 3.0 Omni (KIE) — 가격 미측정"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "kling-3.0-omni/image-to-video"
+    input:
+      resolution: "720p"
+      aspect_ratio: "auto"        # i2v 단일샷은 'auto' 고정(멀티샷일 때만 9:16)
+      audio: false
+    image_field: "image_urls"
+    image_is_list: true           # 첫 프레임 정확히 1장
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: [4, 6, 8]    # 실제 지원은 3~15 정수
+    price_verified: "미측정"
+    res: "720p"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 90
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      image_urls 배열(1장). i2v 단일샷은 aspect_ratio='auto' 만 허용.
+      단가는 KIE 크레딧 과금이라 미확인 — 실호출로만 알 수 있다.
+
+  kie_wan_3_0:
+    label: "Wan 3.0 (KIE) — 가격 미측정"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "wan/3-0-video"
+    input:
+      resolution: "720P"
+      aspect_ratio: "9:16"
+      audio: false
+    image_field: "first_frame_url"
+    image_is_list: false          # 첫 프레임 스칼라
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: [4, 6, 8]    # 실제 지원은 2~30
+    price_verified: "미측정"
+    res: "720P"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 87
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      first_frame_url 단일 필드. 오디오까지 생성되는 모델이라 audio:false 로
+      끈다(우리는 TTS 를 따로 얹는다). 단가 미측정.
+
+  kie_minimax_h3:
+    label: "MiniMax H3 (KIE) — 가격 미측정"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "minimax-h3/image-to-video"
+    input:
+      resolution: "768P"          # 768P(저렴) / 2K
+    image_field: "first_frame_url"
+    image_is_list: false
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: [4, 6, 8]    # 실제 지원은 4~15 정수
+    price_verified: "미측정"
+    res: "768P"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 86
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      first_frame_url 단일 필드(또는 last_frame_url). resolution 은 768P/2K.
+      단가 미측정.
+
+  kie_gemini_omni_flash:
+    label: "Gemini Omni 1.1 Flash (KIE) — 가격 미측정"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "google/gemini-omni-flash-1-1"
+    input:
+      resolution: "720p"
+      aspect_ratio: "9:16"
+    image_field: "first_frame_url"
+    image_is_list: false
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: ["4", "6", "8"]   # API 가 문자열 enum('4','6','8','10')
+    price_verified: "미측정"
+    res: "720p"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 85
+    speed: medium
+    enabled: true
+    byok: true
+    notes: >
+      first_frame_url 을 주면 image_urls 등과 동시 사용 불가(first-frame 모드).
+      duration 은 문자열로 보내야 한다(allowed_seconds 를 문자열로 둠).
+      resolution 360p/720p/1080p/4k. 단가 미측정.
+
+  # KIE i2v 중 실측 최저가. 720p 무음 5초 = 20크레딧 ≈ $0.10 (=$0.02/s).
+  kie_wan_2_6_flash:
+    label: "Wan 2.6 Flash 720p (KIE, ≈$0.02/s)"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "wan/2-6-flash-image-to-video"
+    input:
+      resolution: "720p"
+      audio: false                # 필수 필드. 무음(저렴) vs 유음 가격이 다르다.
+      multi_shots: false
+    image_field: "image_urls"
+    image_is_list: true           # 최대 1장
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: ["5", "10"]  # API 가 문자열 enum('5','10','15')
+    cost_per_sec: 0.02
+    price_verified: >
+      2026-10-17 (kie.ai/wan-2-6-flash: i2v 720p 무음 5s=20크레딧≈$0.10,
+      10s=40크레딧≈$0.20; 1크레딧=$0.005)
+    res: "720p"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 80
+    speed: fast
+    enabled: true
+    byok: true
+    notes: >
+      Wan 2.6 Flash(빠른 티어). image_urls 배열(1장), duration 문자열, audio 필수.
+      검증용 최저가 경로($0.10/5초). 표기 단가는 무음 720p 기준 실측.
+
+  # Seedance V1 Lite — 가장 저렴한 KIE 영상 모델(5초 $0.05, 10초 $0.10).
+  # 스키마: image_url(단일 스칼라), duration 문자열("5"/"10"), resolution 480p/720p/1080p.
+  kie_seedance_v1_lite:
+    label: "Seedance V1 Lite (KIE, ≈$0.01/s)"
+    adapter: kie_i2v
+    modes: [i2v]
+    model_ref: "bytedance/v1-lite-image-to-video"
+    input:
+      resolution: "720p"
+      nsfw_checker: false
+    image_field: "image_url"
+    image_is_list: false
+    prompt_field: "prompt"
+    duration_field: "duration"
+    allowed_seconds: ["5", "10"]
+    cost_per_sec: 0.01
+    price_verified: >
+      2026-10-17 (kie.ai/bytedance/seedance-v1: 5s=10크레딧≈$0.05, 10s=20크레딧≈$0.10;
+      1크레딧=$0.005)
+    res: "720p"
+    max_sec: 10
+    key_env: kie_api_key
+    key_hint: "https://kie.ai/api-key"
+    quality: 75
+    speed: fast
+    enabled: true
+    byok: true
+    notes: >
+      ByteDance Seedance V1 Lite. image_url 단일 필드, duration 문자열.
+      오디오 미지원. 다중샷 프롬프트는 "Multiple shots. ... [Cut to] ..." 형식을 쓴다.
+      숙소 이미지 기반 여행 쇼츠에 가장 가성비 좋은 경로.
+
 # ─────────────────────────────────────────────────────────────
 # 음성 (TTS)
 # ─────────────────────────────────────────────────────────────
@@ -543,6 +878,22 @@ tts:
       Microsoft 쪽 속도 제한에 걸려 "No audio was received" 로 실패한다.
       재시도 2회(3초 간격) 후에도 실패. 20장면 대본은 중간에 끊길 수 있다.
       tts_cache 가 있어 재실행은 0 토큰이지만 '첫 실행'은 취약하다.
+      실측 2026-10-12: 한국 네트워크에서 wss 핸드셰이크 403으로 차단됨.
+      막힌 환경에서는 아래 supertonic_tts 가 받는다.
+
+  supertonic_tts:
+    label: "Supertonic 3 (로컬·무료)"
+    adapter: supertonic_tts
+    enabled: true
+    key_env: null
+    cost_per_1m_chars: 0
+    tier_hint: "Edge가 막힌 환경의 실질 1순위"
+    voice_hint: "F1~F5(여성) M1~M5(남성) — 자동 변환"
+    quality: 86
+    notes: >-
+      실측 2026-10-12: 로컬 ONNX 추론, 4.2초 문장 1.8초 합성.
+      키·네트워크 불필요. 모델은 첫 실행 시 HF에서 자동 다운로드.
+      pip install supertonic 필요.
 
   # ── 유료 ──────────────────────────────────────────────────────
   # Cloudflare Workers → Azure TTS.
@@ -810,10 +1161,10 @@ llm:
 api_keys:
   - id: gemini_api_key
     label: "Google Gemini"
-    uses: "대본 · 이미지(Nano Banana)"
+    uses: "대본 · 이미지(Nano Banana) · 영상(Veo 3.1 직접)"
     signup: "https://aistudio.google.com/apikey"
     required: true
-    tier_hint: "대본 생성의 기본 경로"
+    tier_hint: "대본·이미지 기본 경로. 영상은 Veo 직접 경로도 이 키로 동작한다"
   - id: pollinations_api_key
     label: "Pollinations"
     uses: "이미지(t2i) · 워터마크 제거"
@@ -838,6 +1189,12 @@ api_keys:
     signup: "https://fal.ai/dashboard/keys"
     required: false
     tier_hint: "영상 업셀의 유일한 입구"
+  - id: kie_api_key
+    label: "KIE.ai"
+    uses: "영상(Veo 3.1 · Seedance 등 리셀)"
+    signup: "https://kie.ai/api-key"
+    required: false
+    tier_hint: "같은 모델을 fal 보다 싸게. 선불 크레딧($5부터)"
   - id: kling_api_key
     label: "Kling AI"
     uses: "영상(Kling 2.5 Turbo)"
@@ -931,6 +1288,8 @@ tiers:
                   openai_gpt_image, nano_banana_2_1k, minimax_image_01,
                   gemini_nano_banana_lite, pollinations_flux, zimage_turbo]
     i2i_allowed: true
-    video_order: [kenburns, veo_3_1_lite, minimax_h3_768p, sora_2_720p,
-                  kling_2_5_turbo_i2v, veo_3_1_fast_720p, veo_3_1_standard]
+    video_order: [kenburns, minimax_h3_turbo_i2v, minimax_h3_max_i2v,
+                  veo_3_1_lite_direct, veo_3_1_lite, kling_2_5_turbo_i2v,
+                  veo_3_1_fast_direct, minimax_h3_768p, veo_3_1_fast_720p,
+                  sora_2_720p, veo_3_1_standard]
     desc: "핵심 장면 i2v 업그레이드 포함. 장당 비용이 크게 오른다."

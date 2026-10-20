@@ -13,6 +13,8 @@ interface Step2ReviewProps {
   getTimelineRange: (data: ScriptItem[] | undefined, idx: number) => { start: string, end: string, duration: string };
   setCurrentStep: (step: number) => void;
   loading: boolean;
+  /** 여행/숙박 흐름: 올린 실사진을 쓰므로 영어 프롬프트 대신 사진 가이드를 보여준다. */
+  travelMode?: boolean;
 }
 
 const Step2Review: React.FC<Step2ReviewProps> = ({
@@ -25,7 +27,8 @@ const Step2Review: React.FC<Step2ReviewProps> = ({
   setAudioScriptSig,
   getTimelineRange,
   setCurrentStep,
-  loading
+  loading,
+  travelMode = false
 }) => {
   if (!article) return null;
 
@@ -237,19 +240,33 @@ const Step2Review: React.FC<Step2ReviewProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <div className="w-1 h-3 bg-purple-500 rounded-full"></div>
-                      <label className="text-[9px] font-black text-gray-500 uppercase tracking-widest" title="이미지/비디오 생성을 위한 프롬프트">Visual Guide (Prompt)</label>
+                      <label className="text-[9px] font-black text-gray-500 uppercase tracking-widest" title={travelMode ? '올린 사진 중 이 장면에 쓸 사진' : '이미지/비디오 생성을 위한 프롬프트'}>{travelMode ? '장면 가이드 (사진)' : 'Visual Guide (Prompt)'}</label>
                     </div>
-                    <textarea 
-                      title="이미지/비디오 생성을 위한 프롬프트"
-                      value={scene.description}
-                      onChange={(e) => {
-                        const newScenes = [...content.scenes];
-                        newScenes[idx].description = e.target.value;
-                        setContent({ ...content, scenes: newScenes });
-                      }}
-                      className="w-full bg-purple-50/30 border border-purple-100 rounded-lg p-2.5 text-xs text-gray-600 font-medium leading-relaxed focus:ring-2 focus:ring-purple-500/5 focus:border-purple-500 outline-none resize-none h-23 custom-scrollbar transition-all"
-                      placeholder="이미지/비디오 생성을 위한 프롬프트를 입력하세요..."
-                    />
+                    {travelMode ? (
+                      <div
+                        title="올린 사진 중 이 장면에 쓸 사진"
+                        className="w-full bg-purple-50/30 border border-purple-100 rounded-lg p-2.5 text-xs text-gray-600 font-medium leading-relaxed h-23 custom-scrollbar overflow-y-auto space-y-1.5"
+                      >
+                        <p className="text-gray-700 font-bold">
+                          {scene.filming_guide || `${Number(scene.image_index ?? 0) + 1}번째 사진`}
+                        </p>
+                        <p className="text-[10px] text-gray-400 leading-relaxed">
+                          올린 실사진을 그대로 씁니다. 영상 프롬프트는 4단계에서 실제 사진을 보고 자동 생성됩니다.
+                        </p>
+                      </div>
+                    ) : (
+                      <textarea 
+                        title="이미지/비디오 생성을 위한 프롬프트"
+                        value={scene.description}
+                        onChange={(e) => {
+                          const newScenes = [...content.scenes];
+                          newScenes[idx].description = e.target.value;
+                          setContent({ ...content, scenes: newScenes });
+                        }}
+                        className="w-full bg-purple-50/30 border border-purple-100 rounded-lg p-2.5 text-xs text-gray-600 font-medium leading-relaxed focus:ring-2 focus:ring-purple-500/5 focus:border-purple-500 outline-none resize-none h-23 custom-scrollbar transition-all"
+                        placeholder="이미지/비디오 생성을 위한 프롬프트를 입력하세요..."
+                      />
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 pt-1">

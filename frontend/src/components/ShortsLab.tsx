@@ -8,6 +8,7 @@ import {
 } from '../constants/recipeOptions';
 
 const CATEGORY_LABELS: Record<string, string> = {
+  shop_short: '쇼핑 쇼츠',
   recipe_short: '요리 / 레시피',
   review_short: '제품 리뷰 / 추천',
   knowledge_short: '지식 / 정보',

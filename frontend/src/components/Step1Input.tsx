@@ -1,6 +1,13 @@
 import React from 'react';
-import { Edit2, FileText, ExternalLink, Sparkles, Users, Clapperboard, ChefHat, ShoppingBag, Lightbulb, Plane, ArrowLeft, ArrowRight, Zap } from 'lucide-react';
+import { Edit2, FileText, ExternalLink, Sparkles, Users, Clapperboard, ChefHat, ShoppingBag, Lightbulb, Plane, ArrowRight, Zap } from 'lucide-react';
 import ShortsLab from './ShortsLab';
+import ShopInputPanel, {
+  type ShopState, type ShopVariantResult, type ShopVariant,
+} from './ShopInputPanel';
+import ShopVariantPicker from './ShopVariantPicker';
+import TravelInputPanel, {
+  type TravelState,
+} from './TravelInputPanel';
 import type { AppContent, Article, ShortsReport } from '../services/api';
 import type { RecipePresetState } from '../constants/recipeOptions';
 
@@ -54,6 +61,25 @@ interface Step1InputProps {
   scriptId?: string;
   shortsReference: string;
   setShortsReference: (v: string) => void;
+  // 쇼핑 쇼츠 전용
+  shopState: ShopState;
+  setShopState: (s: ShopState) => void;
+  onShopVariants: (r: ShopVariantResult) => void;
+  setLoading?: (b: boolean) => void;
+  error: string | null;
+  setError?: (e: string | null) => void;
+  shopVariants?: ShopVariantResult | null;
+  onShopPick?: (v: ShopVariant) => void;
+  onShopClose?: () => void;
+  // 여행 쇼츠 전용 (variant shape은 쇼핑과 같아 Picker를 재사용)
+  travelState: TravelState;
+  setTravelState: React.Dispatch<React.SetStateAction<TravelState>>;
+  onTravelVariants: (r: ShopVariantResult) => void;
+  travelVariants?: ShopVariantResult | null;
+  onTravelPick?: (v: ShopVariant) => void;
+  onTravelClose?: () => void;
+  /** 제작설정 미디어 맞춤 (fit / fill / crop). 여행 클립 미리만들기에 전달. */
+  mediaFit?: string;
 }
 
 const Step1Input: React.FC<Step1InputProps> = ({
@@ -92,15 +118,37 @@ const Step1Input: React.FC<Step1InputProps> = ({
   onCategoryPick,
   scriptId = '',
   shortsReference,
-  setShortsReference
+  setShortsReference,
+  shopState,
+  setShopState,
+  onShopVariants,
+  setLoading,
+  error,
+  setError,
+  shopVariants,
+  onShopPick,
+  onShopClose,
+  travelState,
+  setTravelState,
+  onTravelVariants,
+  travelVariants,
+  onTravelPick,
+  onTravelClose,
+  mediaFit,
 }) => {
   const isNews = templateId === 'news_duo' || templateId === 'news_solo';
-  const isShortsCat = templateId === 'recipe_short' || templateId === 'review_short' || templateId === 'knowledge_short' || templateId === 'travel_short';
-  const isShortsLab = templateId === 'shorts_lab' || isShortsCat;
+  const isShop = templateId === 'shop_short';
+  const isTravel = templateId === 'travel_short';
+  const isShortsCat = templateId === 'recipe_short' || templateId === 'review_short' || templateId === 'knowledge_short';
+  const isShortsLab = templateId === 'shorts_lab' || isShortsCat || isShop || isTravel;
   // 1단계: 카테고리 먼저 선택 → 2단계: 입력 프로세스
   // (자동 제작은 각 카테고리 입력 화면 안에서 선택. 카드에는 액션 없음)
   // phase는 App에서 관리 (제작 설정 레일 표시 여부와 공유)
 
+  const SHOP_CARD = {
+    id: 'shop_short', cat: undefined as string | undefined,
+    name: '쇼핑 쇼츠', desc: '제휴 제품 소개 · 대본 3안 자동 생성', icon: ShoppingBag,
+  };
   const SHORTS_CARDS = SHORTS_CATEGORIES.map((c) => ({
     id: c.id, cat: c.id as string | undefined, name: c.name, desc: c.desc, icon: c.icon,
   }));
@@ -121,7 +169,7 @@ const Step1Input: React.FC<Step1InputProps> = ({
   };
 
   const pickedCard =
-    [...SHORTS_CARDS, LONGFORM_CARD, ANALYZE_CARD].find((c) => c.id === templateId)
+    [SHOP_CARD, ...SHORTS_CARDS, LONGFORM_CARD, ANALYZE_CARD].find((c) => c.id === templateId)
     || SHORTS_CARDS.find((c) => c.id === shortsCategory);
 
   const renderPickCard = (c: { id: string; cat: string | undefined; name: string; desc: string; icon: React.FC<{ size: number; className?: string }> }) => {
@@ -164,7 +212,16 @@ const Step1Input: React.FC<Step1InputProps> = ({
                 <span className="text-xs font-bold text-gray-400">짧고 강한 한 편</span>
               </div>
               <div className="flex flex-col gap-3">
-                {SHORTS_CARDS.map(renderPickCard)}
+                {renderPickCard(SHOP_CARD)}
+              </div>
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 h-6">
+                  <span className="px-2 py-0.5 rounded-md bg-gray-900 text-white text-[10px] font-black tracking-wide">쇼츠 9:16</span>
+                  <span className="text-xs font-bold text-gray-400">짧고 강한 한 편</span>
+                </div>
+                <div className="flex flex-col gap-3">
+                  {SHORTS_CARDS.map(renderPickCard)}
+                </div>
               </div>
             </div>
             <div className="flex flex-col gap-4">
@@ -185,16 +242,8 @@ const Step1Input: React.FC<Step1InputProps> = ({
             </div>
           </div>
         ) : (
-          /* 2단계: 선택된 카테고리 표시 + 변경 */
+          /* 2단계: 선택된 카테고리 표시 (뒤로가기는 스테퍼의 "← 이전"이 담당) */
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => setPhase('pick')}
-              title="카테고리 다시 선택"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-gray-200 bg-white text-gray-500 hover:border-gray-300 hover:text-gray-700 transition-all"
-            >
-              <ArrowLeft size={14} />
-              카테고리 변경
-            </button>
             {pickedCard && (
               <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 border border-indigo-200 text-indigo-600">
                 <pickedCard.icon size={14} />
@@ -221,7 +270,99 @@ const Step1Input: React.FC<Step1InputProps> = ({
           </div>
         )}
 
-        {(isShortsLab ? (
+        {isShop ? (
+          <>
+            {/* 대본이 나와도 입력은 접이식으로 남긴다 (스크롤 연결성).
+                닫으면 대본만, 열면 입력→대본 순서로 쭉 보인다. */}
+            {shopVariants && (
+              <details className="rounded-2xl border border-gray-200 bg-white px-4">
+                <summary className="cursor-pointer text-xs font-bold text-gray-500 py-3">
+                  입력 보기·수정하기 (제품·축·추가지시)
+                </summary>
+                <div className="pb-4">
+                  <ShopInputPanel
+                    state={shopState}
+                    setState={setShopState}
+                    duration={duration}
+                    referenceReports={shortsReport ? [shortsReport] : null}
+                    loading={loading}
+                    setLoading={setLoading || (() => {})}
+                    error={error}
+                    setError={setError || (() => {})}
+                    onVariants={onShopVariants}
+                  />
+                </div>
+              </details>
+            )}
+            {shopVariants ? (
+              <ShopVariantPicker
+                result={shopVariants}
+                loading={loading}
+                onPick={(v) => onShopPick?.(v)}
+                onRegenerate={() => onShopClose?.()}
+                onClose={() => onShopClose?.()}
+              />
+            ) : (
+              <ShopInputPanel
+                state={shopState}
+                setState={setShopState}
+                duration={duration}
+                referenceReports={shortsReport ? [shortsReport] : null}
+                loading={loading}
+                setLoading={setLoading || (() => {})}
+                error={error}
+                setError={setError || (() => {})}
+                onVariants={onShopVariants}
+              />
+            )}
+          </>
+        ) : (isTravel ? (
+          <>
+            {travelVariants && (
+              <details className="rounded-2xl border border-gray-200 bg-white px-4">
+                <summary className="cursor-pointer text-xs font-bold text-gray-500 py-3">
+                  입력 보기·수정하기 (사진·분석·템플릿)
+                </summary>
+                <div className="pb-4">
+                  <TravelInputPanel
+                    state={travelState}
+                    setState={setTravelState}
+                    duration={duration}
+                    referenceReports={shortsReport ? [shortsReport] : null}
+                    loading={loading}
+                    setLoading={setLoading || (() => {})}
+                    error={error}
+                    setError={setError || (() => {})}
+                    onVariants={onTravelVariants}
+                    mediaFit={mediaFit}
+                  />
+                </div>
+              </details>
+            )}
+            {travelVariants ? (
+              <ShopVariantPicker
+                result={travelVariants}
+                loading={loading}
+                onPick={(v) => onTravelPick?.(v)}
+                onRegenerate={() => onTravelClose?.()}
+                onClose={() => onTravelClose?.()}
+              />
+            ) : (
+              <TravelInputPanel
+                state={travelState}
+                setState={setTravelState}
+                duration={duration}
+                referenceReports={shortsReport ? [shortsReport] : null}
+                loading={loading}
+                setLoading={setLoading || (() => {})}
+                error={error}
+                setError={setError || (() => {})}
+                onVariants={onTravelVariants}
+                mediaFit={mediaFit}
+              />
+            )}
+          </>
+        ) : (isShortsLab ? (
           <ShortsLab
             onComplete={onShortsComplete}
             mode={shortsMode}
@@ -340,7 +481,7 @@ const Step1Input: React.FC<Step1InputProps> = ({
           </div>
         </div>
         </>
-        ))}
+        )))}
           </div>
         )}
         {phase === 'pick' && (

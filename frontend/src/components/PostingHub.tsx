@@ -6,11 +6,21 @@ interface PostingHubProps {
   config: AppConfig | null;
   setConfig: React.Dispatch<React.SetStateAction<AppConfig | null>>;
   handleSaveConfig: () => void;
+  /** 사이드바 서브메뉴에서 선택한 섹션으로 스크롤 */
+  focus?: string | null;
 }
 
-const PostingHub: React.FC<PostingHubProps> = ({ config, setConfig, handleSaveConfig }) => {
+const PostingHub: React.FC<PostingHubProps> = ({ config, setConfig, handleSaveConfig, focus = null }) => {
   const [title, setTitle] = React.useState('');
   const [body, setBody] = React.useState('');
+  const sectionRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+
+  // 서브메뉴로 진입하면 해당 섹션으로 이동
+  React.useEffect(() => {
+    if (!focus) return;
+    const el = sectionRefs.current[focus];
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [focus]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-y-auto custom-scrollbar">
@@ -22,7 +32,14 @@ const PostingHub: React.FC<PostingHubProps> = ({ config, setConfig, handleSaveCo
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* WordPress 연결 */}
-          <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-5 space-y-3">
+          <div
+            ref={(el) => { sectionRefs.current.wordpress = el; }}
+            className={`bg-white rounded-3xl border p-5 space-y-3 transition-shadow ${
+              focus === 'wordpress'
+                ? 'border-emerald-300 shadow-lg shadow-emerald-100'
+                : 'border-gray-100 shadow-sm'
+            }`}
+          >
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
                 <Globe size={16} />
@@ -65,7 +82,14 @@ const PostingHub: React.FC<PostingHubProps> = ({ config, setConfig, handleSaveCo
           </div>
 
           {/* Naver 연결 */}
-          <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-5 space-y-3">
+          <div
+            ref={(el) => { sectionRefs.current.naver = el; }}
+            className={`bg-white rounded-3xl border p-5 space-y-3 transition-shadow ${
+              focus === 'naver'
+                ? 'border-emerald-300 shadow-lg shadow-emerald-100'
+                : 'border-gray-100 shadow-sm'
+            }`}
+          >
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
                 <PenLine size={16} />
@@ -104,7 +128,14 @@ const PostingHub: React.FC<PostingHubProps> = ({ config, setConfig, handleSaveCo
         </div>
 
         {/* 작성 */}
-        <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-5 space-y-3">
+        <div
+          ref={(el) => { sectionRefs.current.write = el; }}
+          className={`bg-white rounded-3xl border p-5 space-y-3 transition-shadow ${
+            focus === 'write'
+              ? 'border-emerald-300 shadow-lg shadow-emerald-100'
+              : 'border-gray-100 shadow-sm'
+          }`}
+        >
           <p className="text-sm font-extrabold text-gray-900">글 작성</p>
           <input
             type="text"

@@ -587,11 +587,16 @@ const ModelRow: React.FC<{
             </button>
           </span>
         )}
-        <span className={`text-[9.5px] font-bold tabular-nums shrink-0 ${
+        <span title={r.unit === '100만자' && r.cost_krw != null
+            ? `100만자당 ${r.cost_krw.toLocaleString()}원 — 30초 대본(약 400자)은 약 ${Math.max(1, Math.round(r.cost_krw * 400 / 1000000)).toLocaleString()}원`
+            : undefined}
+          className={`text-[9.5px] font-bold tabular-nums shrink-0 ${
           kind === 'llm' ? 'hidden' : (r.cost_krw == null ? 'text-gray-400'
             : r.cost_krw > 0 ? 'text-amber-700' : 'text-emerald-600')}`}>
-          {r.cost_krw == null ? '별도'
-            : r.cost_krw > 0 ? `${r.cost_krw.toLocaleString()}원` : '무료'}
+          {r.cost_krw == null ? (kind === 'video' ? '미측정' : '별도')
+            // 단위가 '100만자(TTS)·초(영상)'면 단가다. 단위 없이 띄우면
+            // 100만자당 6,850원이 '1회 6,850원'으로 보인다 (실측 혼란).
+            : r.cost_krw > 0 ? `${r.cost_krw.toLocaleString()}원${r.unit && r.unit !== '장' ? `/${r.unit}` : ''}` : '무료'}
         </span>
         {r.adapter_state === 'yes' && !isFirst && (
           <button onClick={() => p.onPin(kind, r, true)}

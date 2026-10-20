@@ -1,5 +1,5 @@
 import React from 'react';
-import { type AppContent, type SceneCandidates, type ScriptItem, type SceneLayout, type CaptionStyle, type StickerItem } from '../services/api';
+import { type AppContent, type SceneCandidates, type ScriptItem, type SceneLayout, type CaptionStyle, type StickerItem, type BandLayout } from '../services/api';
 import VideoEditor from './VideoEditor';
 
 interface Step5TimelineProps {
@@ -9,6 +9,7 @@ interface Step5TimelineProps {
   setContent: React.Dispatch<React.SetStateAction<AppContent | null>>;
   loading: boolean;
   handleFinalRender: () => void;
+  onCapCutExport?: () => void;
   currentTime: number;
   videoDuration: number;
   isPlaying: boolean;
@@ -26,6 +27,8 @@ interface Step5TimelineProps {
   setShowSceneCaptions: (v: boolean) => void;
   captionStyle: CaptionStyle;
   setCaptionStyle: React.Dispatch<React.SetStateAction<CaptionStyle>>;
+  /** 상단 고정 문구 (있으면 장면별 밴드 대신 시작~끝 표시) */
+  pinnedCaption?: string | null;
   visualCandidates: Record<number, SceneCandidates>;
   setVisualCandidates: React.Dispatch<React.SetStateAction<Record<number, SceneCandidates>>>;
   subtitleStyle: {
@@ -84,9 +87,14 @@ interface Step5TimelineProps {
   setStickers: React.Dispatch<React.SetStateAction<StickerItem[]>>;
   audioUrl?: string;
   mediaFit: string;
+  bgStyle?: string;
+  bgColor?: string;
+  /** 상/하단 밴드 레이아웃 (VideoEditor로 그대로 넘긴다) */
+  bandLayout?: BandLayout;
   sceneFits: Record<number, string>;
   setSceneFits: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   mediaZoom: number;
+  squeezePct?: number;
 }
 
 const Step5Timeline: React.FC<Step5TimelineProps> = (props) => {

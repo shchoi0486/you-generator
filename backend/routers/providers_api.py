@@ -382,6 +382,7 @@ def validate_key(payload: KeyPayload) -> Dict[str, Any]:
         "elevenlabs_api_key": _probe_elevenlabs,
         "deepseek_api_key": _probe_deepseek,
         "qwen_api_key": _probe_qwen,
+        "kie_api_key": _probe_kie,
     }.get(payload.key_id)
     if not probe:
         return {"ok": True, "stage": "format",
@@ -526,6 +527,34 @@ def _probe_fal(key: str):
     if r.ok:
         return True, "정상. API 접근 가능"
     return False, f"HTTP {r.status_code}: {r.text[:160]}"
+
+
+def _probe_kie(key: str):
+    """잔여 크레딧 조회. 과금 없음 (GET /api/v1/chat/credit).
+
+    KIE 는 /api/v1/* 오류도 HTTP 200 + body 의 code 로 준다. 그래서 HTTP
+    200 만 보고 '정상'이라 하면 안 되고 code 를 봐야 한다.
+    401=키 무효, 402=키는 맞지만 크레딧 0(충전 필요).
+    """
+    import requests
+    r = requests.get("https://api.kie.ai/api/v1/chat/credit",
+                     headers={"Authorization": f"Bearer {key}"}, timeout=30)
+    if r.status_code == 401:
+        return False, ("키가 유효하지 않습니다 (HTTP 401). apikey 헤더가 아니라 "
+                       "Authorization: Bearer 여야 합니다.")
+    try:
+        j = r.json()
+    except Exception:
+        return False, f"HTTP {r.status_code}: {r.text[:140]}"
+    code = j.get("code")
+    if code == 200:
+        return True, f"정상. 잔여 크레딧 {j.get('data')}"
+    if code == 401:
+        return False, f"키가 유효하지 않습니다 (401): {str(j.get('msg'))[:120]}"
+    if code == 402:
+        return True, ("키는 정상이나 크레딧이 0입니다 — 충전이 필요합니다 (402): "
+                      f"{str(j.get('msg'))[:100]}")
+    return False, f"HTTP {r.status_code} / code {code}: {str(j.get('msg'))[:140]}"
 
 
 @router.post("/keys/test")
@@ -701,7 +730,10 @@ def _kind_rows(kind: str, tier: str) -> List[Dict[str, Any]]:
 
     def cost_of(p: Dict[str, Any]) -> float:
         if kind == "video":
-            return p.get("cost_per_sec") or 0.0
+            cps = p.get("cost_per_sec")
+            # 단가 미측정(None)은 '가장 싼 모델' 로 앞세우지 않는다.
+            # 0.0 으로 두면 추천 1순위가 되어버린다. 맨 뒤로 보낸다.
+            return float(cps) if cps is not None else float("inf")
         if kind == "tts":
             return p.get("cost_per_1m_chars") or 0.0
         return p.get("cost_usd") or 0.0
@@ -745,7 +777,9 @@ def _kind_rows(kind: str, tier: str) -> List[Dict[str, Any]]:
             "i2i_verified": p.get("i2i_verified"),
             "cost_usd": usd,
             "unit": unit,
-            "cost_krw": round((usd or 0) * registry.usd_krw()),
+            # 단가 미측정(None)은 '별도/미측정' 으로 남긴다. 0 으로 반올림하면
+            # 화면이 '무료' 로 잘못 표시한다.
+            "cost_krw": None if usd is None else round(usd * registry.usd_krw()),
             "quality": p.get("quality"),
             "res": p.get("res"),
             "tier_ranked": p["id"] in {x["id"] for x in head},
@@ -772,6 +806,16 @@ def _project(rows: List[Dict[str, Any]], kind: str,
     cost = 0.0
     detail = []
 
+    # 영상 단가 미측정은 '토큰 과금' 이 아니다. 제공자 단가를 못 찾은 것뿐이라
+    # 그대로 '가격 미측정' 이라고 적는다(0원으로 안심시키면 안 된다).
+    if kind == "video" and first.get("cost_usd") is None:
+        return {
+            "usd": 0.0, "krw": 0, "billed": "separate",
+            "first": first["id"], "first_label": first["label"],
+            "unit": "초",
+            "note": f"{first['label']} — 가격 미측정 (제공자 단가 미확인)",
+        }
+
     # 대본처럼 '장당' 비용이 없는 종류는 0원으로 표기하면 안 된다.
     # '별도 과금' 으로 명시해야 사용자가 잘못 안심하지 않는다.
     if first.get("cost_usd") is None:
@@ -783,7 +827,7 @@ def _project(rows: List[Dict[str, Any]], kind: str,
         }
 
     if kind == "video":
-        free_first = first["cost_usd"] in (0, None)
+        free_first = first["cost_usd"] == 0
         if free_first:
             detail.append(f"{first['label']} (무료) → Ken Burns 로 전 장면 처리")
         else:
@@ -956,10 +1000,12 @@ def plan(scenes: int = 4, i2v_scenes: int = 0, i2v_sec: int = 5) -> Dict[str, An
             "model_on": sum(1 for r in rows if r.get("enabled")),
             "model_ready": sum(1 for r in rows if r.get("ready")),
             # 무료 / 유료 분리. 사용자가 가장 먼저 묻는 것이 이것이다.
+            # 단가 미측정(None)은 '무료' 가 아니다. 유료로 센다(0 과 구분).
             "free_count": sum(1 for r in rows
-                              if (r.get("cost_usd") in (0, None)) and r.get("ready")),
+                              if r.get("cost_usd") == 0 and r.get("ready")),
             "paid_count": sum(1 for r in rows
-                              if (r.get("cost_usd") or 0) > 0),
+                              if (r.get("cost_usd") or 0) > 0
+                              or (kind == "video" and r.get("cost_usd") is None)),
             "key_count": len({r.get("key_env") for r in rows if r.get("key_env")}),
         }
         out["totals"][kind] = _project(rows, kind, scenes, i2v_scenes, i2v_sec)

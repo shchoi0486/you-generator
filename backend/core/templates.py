@@ -286,6 +286,55 @@ no text, no watermark, no logo
         "example_speaker": "BJ 이슈왕",
         "example_text": "배달비 3천 원 아끼는 10분 김피탕, 안 만들 이유가 있나요?",
     },
+    "shop_short": {
+        "id": "shop_short",
+        "name": "쇼핑 쇼츠",
+        "description": "제휴 제품 소개 숏폼 — 대본 3안 + 실제 푸티지 + 필수 고지",
+        "aspect": "9:16 (Shorts)",
+        "speakers": ["나레이터"],
+        "visual_director": """
+[PRODUCT FOOTAGE 생성 규칙]
+
+이 카테고리는 실사 푸티지 영상이 핵심이다.
+- visual.type 은 기본적으로 "stock_video" 를 쓴다 (제품을 쓰는 실제 장면).
+- visual.description 은 영문으로, 제품이 '사용되는 장면'을 우선한다.
+  예: hands using an air fryer, close-up on food inside the basket,
+      pouring oil into a non-stick pan, real-life kitchen usage scene.
+- 제품 외형(색상·재질·크기)을 장면마다 흔들지 않게 한 구절로 고정 반복한다.
+- 화면에 글자를 만들지 않는다: "no text, no watermark, no logo".
+- 제품 실물 사진을 올렸다면 그 실물을 기준으로 묘사한다(색·형태 위주).
+- keyword 는 푸티지 검색용 한국어 명사구 (예: 에어프라이어 수제 요리).
+""".strip(),
+        "style_anchor": "clean indoor product footage, natural daylight, sharp focus",
+        "example_visual": {
+            "keyword": "에어프라이어 수제 요리",
+            "description": "hands placing food into an air fryer basket, close-up, clean kitchen, natural daylight",
+        },
+        "role_intro": (
+            "당신은 숏폼 쇼핑 크리에이터의 대본 작가이자,\n"
+            "영상 제작자를 위한 PRODUCT FOOTAGE SCENE DIRECTOR입니다."
+        ),
+        "instructions": """
+    [쇼핑 쇼츠 대본 지침]
+    - 목표는 '소개'가 아니라 '전환'이다. 끝까지 보면 장바구니에 담고 싶게 만든다.
+    - 첫 3초에 제품 실물 클로즈업을 반드시 넣는다. 설명은 그 다음에 한다.
+    - 구조: 훅(문제/임팩트) → 제품 등장 → 핵심 강점 1~2개 → 실사용 장면 → 구매 CTA.
+    - 강점은 '느낌'보다 '보이는 장면'으로 증명한다. 말로 주장하지 말고 화면으로 보여준다.
+    - 사용자가 제공하지 않은 스펙/가격/효과를 지어내지 말 것.
+    - 과장 금지: '최고/완전/효과 보장/무조건' 같은 절대 표현 쓰지 않는다.
+    - 제휴 고지 문구는 자막으로만 넣고 나레이터가 읽게 하지 않는다.
+      「이 게시물은 쿠팡 파트너스 활동의 일환으로, 이에 따라 일정액의 수수료를 제공받습니다.」
+    """.strip(),
+        "sections": [
+            ("HOOK", "훅 - 첫 3초. 제품 실물 클로즈업과 함께 문제/임팩트 전달"),
+            ("PRODUCT", "제품 등장 - 제품명 + 핵심 강점 1"),
+            ("DEMO", "실사용 시연 - 제품이 쓰이는 실제 장면으로 증명"),
+            ("BENEFIT", "효과/혜택 - 가격·쿠폰 등 실제 정보만"),
+            ("CTA", "구매 유도 - 장바구니/링크 유도 + 제휴 고지(자막)"),
+        ],
+        "example_speaker": "나레이터",
+        "example_text": "이거 없었을 때 매일 30분 쓰고 있었습니다.",
+    },
     "review_short": {
         "id": "review_short",
         "name": "제품 리뷰 / 추천",

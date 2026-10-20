@@ -25,6 +25,7 @@ import {
   type CaptionStyle,
   type ProviderKeyList,
   type ProviderPlan,
+  type BandLayout,
   API_BASE_URL,
   assetUrl
 } from './services/api';
@@ -38,8 +39,8 @@ import Step4Visual from './components/Step4Visual';
 import Step5Timeline from './components/Step5Timeline';
 import Step6Export from './components/Step6Export';
 import VideoEditor from './components/VideoEditor';
-import HubHome from './components/HubHome';
 import MarketingHub from './components/MarketingHub';
+import type { ToolId } from './components/MarketingHub';
 import PostingHub from './components/PostingHub';
 import LoadingOverlay from './components/LoadingOverlay';
 import ProjectList from './components/ProjectList';
@@ -47,6 +48,7 @@ import SettingsManager from './components/SettingsManager';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import StepItem from './components/StepItem';
+import type { ShopVariant, ShopVariantResult } from './components/ShopInputPanel';
 import { calculateDuration } from './utils/timeUtils';
 import { 
   customStyles, 
@@ -57,70 +59,24 @@ import {
   languages, 
   steps 
 } from './constants/data';
+import { findNavChild, type MenuId } from './constants/nav';
 import { EMPTY_RECIPE_PRESET, type RecipePresetState } from './constants/recipeOptions';
+import { splitSubtitleText } from './utils/subtitleSplit';
 
 
 interface SrtItem { id: number; start: number; end: number; text: string; scene?: number }
 
-/** 한 번에 표시할 자막 최대 글자수 */
-export const SUBTITLE_MAX_CHARS = 16;
+/** 한 번에 표시할 자막 최대 글자수 (9:16 두 줄·줄당 8~10자 목표) */
+export const SUBTITLE_MAX_CHARS = 18;
 
-/** 긴 자막을 어절 경계에서 쪼갬.
- *  기계적 글자수 절단이 아니라 구(節) 단위로 끊는다:
- *  - 구두점(,.!?~…) 뒤에서 끊는 것을 우선
- *  - 조사만 남는 자투리(", 안", "더" 등 2글자 이하 꼬리)는 다음 조각으로 넘김
- *  - 구두점으로 닫히는 다음 어절이 여유분(+6자) 안에 들어오면 끌어옴
- *  한국어: 공백 우선, 장문 단어는 강제 절단 */
-const splitSubtitleText = (text: string, maxChars: number): string[] => {
-  const t = (text || '').trim().replace(/\s+/g, ' ');
-  if (t.length <= maxChars) return [t];
-  const isClauseEnd = (w: string) => /[,.!?~…]+$/.test(w);
-  const isDangling = (w: string) => w.length <= 2 && !/[,.!?~…]+$/.test(w);
-  const hardCut = (w: string): string[] => {
-    const out: string[] = [];
-    for (let i = 0; i < w.length; i += maxChars) out.push(w.slice(i, i + maxChars));
-    return out;
-  };
-  const words = t.split(' ');
-  const chunks: string[] = [];
-  let i = 0;
-  let guard = 0;
-  while (i < words.length && guard++ < 1000) {
-    let cur = words[i++];
-    // 탐욕 채우기 (단, 한 어절이 기준을 넘으면 강제 절단)
-    if (cur.length > maxChars) {
-      const cuts = hardCut(cur);
-      chunks.push(...cuts.slice(0, -1));
-      cur = cuts[cuts.length - 1];
-    }
-    while (i < words.length && (cur + ' ' + words[i]).length <= maxChars) {
-      cur += ' ' + words[i++];
-    }
-    // 끌어오기: 다음 어절이 구를 닫으면 여유분 안에서 합침
-    if (i < words.length) {
-      const toks = cur.split(' ');
-      const lastTok = toks[toks.length - 1];
-      if (!isClauseEnd(lastTok) && isClauseEnd(words[i]) && (cur + ' ' + words[i]).length <= maxChars + 6) {
-        cur += ' ' + words[i++];
-      }
-    }
-    // 밀어내기: ", 안" 같은 자투리 꼬리는 다음 조각으로
-    const toks = cur.split(' ');
-    if (i < words.length && toks.length > 1) {
-      const last = toks[toks.length - 1];
-      if (last.endsWith(',') || isDangling(last)) {
-        i -= 1;
-        cur = toks.slice(0, -1).join(' ');
-      }
-    }
-    if (cur) {
-      chunks.push(cur);
-    } else {
-      // 빈 조각 방지: 다음 어절 강제 전진 (무한루프 가드)
-      chunks.push(words[i++]);
-    }
-  }
-  return chunks.filter(Boolean);
+/** 옛 상단밴드 크기(13·14) 마이그레이션.
+ *  구 기본값이 저장된 프로젝트는 로드 시 13을 복원해서 상단만 계속
+ *  작게 나온다. 14 이하는 구 기본값으로 보고 현행 20으로 올린다.
+ *  사용자가 슬라이더로 직접 키운 값(15 이상)은 손대지 않는다. */
+export const migrateCaptionStyle = <T extends { font_size?: unknown }>(c: T): T => {
+  const fs = Number((c as { font_size?: unknown }).font_size);
+  if (!Number.isFinite(fs) || fs <= 14) return { ...c, font_size: 20 };
+  return c;
 };
 
 /** 긴 자막 엔트리를 시간 비례로 분할. scene 인덱스를 부여해 씬 매핑 유지 */
@@ -149,6 +105,28 @@ const splitLongSubtitles = (items: SrtItem[], scriptLen: number, maxChars: numbe
   return out;
 };
 
+/** 문장 끝 마침표(.·。)만 제거. 소수점·숫자 뒤 점과 말줄임(…), !?는 유지. */
+const stripTrailingPeriod = (s: string): string => {
+  let t = (s ?? '').replace(/\s+$/, '');
+  while (t.length > 1 && /[.。]$/.test(t)) {
+    if (/\d/.test(t[t.length - 2])) break;
+    t = t.slice(0, -1).replace(/\s+$/, '');
+  }
+  return t;
+};
+
+/** 상/하단 밴드 기본값. 꺼짐(전체 화면) — 켜고 싶을 때만 선택한다. */
+const DEFAULT_BAND_LAYOUT: BandLayout = {
+  enabled: false,
+  top_pct: 24,
+  bottom_pct: 0,
+  top_color: '#101018',
+  bottom_color: '#101018',
+  radius: 0,
+  divider: true,
+  media_fit: 'crop',
+};
+
 const parseSrtText = (data: string): SrtItem[] => {
   const items: SrtItem[] = [];
   const blocks = data.replace(/\r\n/g, '\n').trim().split(/\n\s*\n/);
@@ -175,7 +153,7 @@ const parseSrtText = (data: string): SrtItem[] => {
 
         if (timeMatch) {
           const [ , startStr, endStr ] = timeMatch;
-          const text = lines.slice(timeLineIdx + 1).join(' ').trim();
+          const text = stripTrailingPeriod(lines.slice(timeLineIdx + 1).join(' ').trim());
           const idLine = lines.slice(0, timeLineIdx).join('').trim();
           const id = parseInt(idLine, 10);
 
@@ -200,12 +178,43 @@ function App() {
   });
   // 로컬 복원 완료 전 저장 이펙트 차단용 (빈 상태로 덮어쓰기 방지)
   const loadedRef = React.useRef(false);
+  // 백엔드 자동저장 디바운스 + 종료 시 플러시용
+  type BackendSaveBody = Parameters<typeof api.saveProject>[0];
+  const backendSaveTimerRef = React.useRef<number | null>(null);
+  const pendingBackendBodyRef = React.useRef<BackendSaveBody | null>(null);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [activeMenu, setActiveMenu] = useState('Home');
-  // Home 허브: 'hubs' = 3개 허브 선택 화면, 'auto' = 기존 Step 1~6 자동화 영상 흐름
-  const [homeHub, setHomeHub] = useState<'hubs' | 'auto'>('hubs');
+  // 선택된 서브메뉴(2단계 메뉴) id. 사이드바에서 직접 진입할 때 사용한다.
+  const [activeSub, setActiveSub] = useState<string | null>(null);
+  // AI 포스팅 서브메뉴에서 선택한 섹션 (wordpress/naver/write) — 해당 카드로 이동
+  const [postingFocus, setPostingFocus] = useState<string | null>(null);
   // Step1 내부 단계 (pick: 카테고리 선택 / input: 입력+설정) — 레일은 input에서만 표시
   const [step1Phase, setStep1Phase] = useState<'pick' | 'input'>('pick');
+  // 쇼핑 쇼츠 1단계 입력 상태 (제품 정보 / 스타일 축 / 제품 이미지)
+  const [shopState, setShopState] = useState<import('./components/ShopInputPanel').ShopState>({
+    product: '',
+    sellingPoints: '',
+    target: '',
+    axes: { hook: 'random', tone: 'random', structure: 'random', cta: 'random' },
+    presetId: 'auto',
+    extraInstructions: '',
+    productImages: [],
+    productDetail: null,
+    sourceUrl: '',
+  });
+  // 여행 쇼츠 1단계 입력 상태 (숙소 사진 / 분석 / 템플릿 4종)
+  const [travelState, setTravelState] = useState<import('./components/TravelInputPanel').TravelState>({
+    images: [],
+    hint: '',
+    analysis: null,
+    templateId: 'emotion',
+    axes: { hook: 'random', tone: 'random', structure: 'random', cta: 'random' },
+    presetId: 'auto',
+    extraInstructions: '',
+    templateBody: '',
+    templateDirty: false,
+    stayPool: [],
+  });
   // 제작 설정 레일 접기/펼치기 (접으면 위에 펼치기 버튼만)
   const [presetRailOpen, setPresetRailOpen] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -226,7 +235,7 @@ function App() {
   const [url, setUrl] = useState('');
   const [directText, setDirectText] = useState('');
   const [projectName, setProjectName] = useState('새 프로젝트');
-  const [duration, setDuration] = useState(60);
+  const [duration, setDuration] = useState(30);
   const [templateId, setTemplateId] = useState('news_duo');
   // ShortsLab 상태 (스텝 이동해도 분석 결과 유지)
   const [shortsMode, setShortsMode] = useState<'file' | 'youtube'>('file');
@@ -270,6 +279,53 @@ function App() {
     });
     return out;
   };
+  // 여행 사진: File 객체는 직렬화 불가 → 서버 경로 기술자로 저장한다.
+  // 불러올 때는 파일 없이 복원되며(업로드済면 재업로드 불필요),
+  // 재분석 때만 서버에서 다시 받아 File로 되살린다(TravelInputPanel).
+  const sanitizeTravelImages = (imgs: unknown) => {
+    if (!Array.isArray(imgs)) return [];
+    const out: Array<{ preview: string; serverPath: string; serverUrl: string; analyze: boolean }> = [];
+    for (const x of imgs as Array<Record<string, unknown>>) {
+      if (!x || typeof x !== 'object') continue;
+      const serverPath = String(x.serverPath || '');
+      const serverUrl = String(x.serverUrl || '');
+      const pv = String(x.preview || '');
+      // 미리보기는 절대 URL로 정규화 (blob: URL은 재시작 후 죽는다)
+      const preview = serverUrl
+        ? assetUrl(serverUrl)
+        : (pv.startsWith('http') ? pv : (pv.startsWith('/assets/') ? assetUrl(pv) : ''));
+      if (!serverPath && !preview) continue;
+      out.push({ preview, serverPath, serverUrl, analyze: x.analyze === true });
+    }
+    return out;
+  };
+  const sanitizeTravelState = (t: unknown) => {
+    if (!t || typeof t !== 'object') return t;
+    const o = t as Record<string, unknown>;
+    return { ...(o as object), images: sanitizeTravelImages(o.images) };
+  };
+  // 불러오기: 서버 경로 기술자를 미리보기 가능한 형태로 되살린다.
+  // file은 없으므로, 재분석 때만 서버에서 다시 받아 File로 만든다.
+  const rehydrateTravelState = (t: unknown): Record<string, unknown> => {
+    if (!t || typeof t !== 'object') return {};
+    const o = t as Record<string, unknown>;
+    const imgs = Array.isArray(o.images)
+      ? (o.images as Array<Record<string, unknown>>).map((x) => {
+          const serverUrl = String(x.serverUrl || '');
+          const pv = String(x.preview || '');
+          return {
+            preview: serverUrl ? assetUrl(serverUrl)
+              : (pv.startsWith('http') ? pv : (pv.startsWith('/assets/') ? assetUrl(pv) : '')),
+            serverPath: String(x.serverPath || ''),
+            serverUrl,
+            analyze: x.analyze === true,
+            file: undefined as unknown as File,
+          };
+        }).filter((x) => x.serverPath || x.preview)
+      : [];
+    return { ...(o as object), images: imgs };
+  };
+  type TravelStatePatch = Partial<import('./components/TravelInputPanel').TravelState>;
   const [renderResult, setRenderResult] = useState<{
     videoUrl?: string;
     video_path?: string;
@@ -300,7 +356,7 @@ function App() {
   const [playingSpeaker, setPlayingSpeaker] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mainAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [selectedEngine, setSelectedEngine] = useState<'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast'>('edge');
+  const [selectedEngine, setSelectedEngine] = useState<'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic'>('supertonic');
   // Typecast actor 목록 (설정된 키로 동적 로드)
   const [typecastActors, setTypecastActors] = useState<Array<{ label: string; value: string; lang?: string }>>([]);
   const [selectedLanguage, setSelectedLanguage] = useState<string>('ko');
@@ -382,6 +438,7 @@ function App() {
     y_offset: number;
     x_offset: number;
     show_subtitles: boolean;
+    border_radius?: 'square' | 'round' | 'pill';
   }>({
     preset: 'default',
     font: 'Noto Sans KR',
@@ -395,16 +452,24 @@ function App() {
     animation: 'none',
     y_offset: 85,
     x_offset: 50,
-    show_subtitles: true // 자막 표시 여부
+    show_subtitles: true, // 자막 표시 여부
+    border_radius: 'square', // 배경 모서리 (렌더 기본=각진)
   });
 
+  // 상단 고정 자막 (트렌드형 레이아웃): 켜면 장면별 밴드 대신
+  // 이 문구 하나가 시작~끝까지 고정된다. 렌더·CapCut·미리보기 공통.
+  const [pinnedTop, setPinnedTop] = useState<{ enabled: boolean; text: string }>({
+    enabled: false, text: '',
+  });
   // 상단 씬 자막 밴드 스타일 (하단 내레이션 자막과 별도)
+  // font_size 20 = 하단 '기본'과 동일. 예전 13은 상단만 작게 나와 깨져 보였다.
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>({
-    font_size: 13,
+    font_size: 20,
     color: '#FFD76A',
     bg_color: 'rgba(0,0,0,0.45)',
     y_offset: 12,
-    animation: 'none'
+    animation: 'none',
+    border_radius: 'square', // 배경 모서리 (렌더 기본=각진)
   });
 
   // 출력 효과: 장면 전환 + 전체 컬러 필터 (OpenCut식, 렌더에 반영)
@@ -416,6 +481,10 @@ function App() {
   const [bgColor, setBgColor] = useState<string>('#000000');
   const [sceneFits, setSceneFits] = useState<Record<number, string>>({});
   const [zoomPct, setZoomPct] = useState<number>(100);
+  // 가로 압축 (100 = 원본 비율, 낮출수록 꽉 채우기에서 가로를 더 보여줌)
+  const [squeezePct, setSqueezePct] = useState<number>(100);
+  // 상/하단 밴드 레이아웃: 사진은 가운데 영역에 꽉 채워 고정, 밴드에 자막/제목.
+  const [bandLayout, setBandLayout] = useState<BandLayout>(DEFAULT_BAND_LAYOUT);
   // 장면별 개별 필터 + 스티커 오버레이
   const [sceneFilters, setSceneFilters] = useState<Record<number, string>>({});
   const [stickers, setStickers] = useState<StickerItem[]>([]);
@@ -432,6 +501,16 @@ function App() {
   // 카테고리별 대본 포맷 목록 로드 + 카테고리 변경 시 ★ 추천으로 자동 리셋
   const fetchScriptOptions = React.useCallback(async (tplId: string, keepCurrent: boolean) => {
     const group = scriptGroupOf(tplId);
+    // 카테고리를 새로 고르면 화면 비율도 그 도구에 맞춘다.
+    // 숏폼 6종은 세로(9:16), 뉴스 롱폼은 가로(16:9). 기존 선택을 유지하는
+    // 경로(keepCurrent)에서는 건드리지 않는다.
+    if (!keepCurrent) {
+      if (tplId === 'news_duo' || tplId === 'news_solo') {
+        setAspectRatio('16:9 (Youtube)');
+      } else {
+        setAspectRatio('9:16 (Shorts)');
+      }
+    }
     try {
       const r = await api.getScriptFormats(group);
       const list = (r?.formats || []) as ScriptFormatOption[];
@@ -605,10 +684,11 @@ function App() {
 
   // 전체 대본의 시간 범위를 계산하는 함수 (간격 포함)
   //
-  // 씬의 time_start/time_end 를 우선 신뢰한다. 그 값이 백엔드가 '요청한 길이' 에
-  // 맞춰 균등 배분한 정답이다(shots_lab.py:1399). 예전엔 이걸 무시하고 대사 글자수로
-  // 다시 계산했는데, 짧은 대사 6개면 60초 요청에 34.9초가 나오고 화면·타임라인·영상
-  // 편집이 서로 다른 시간을 보여줬다(실측).
+  // 우선순위: ① SRT 실측 타이밍 → ② 백엔드 씬 시간(추정) → ③ 글자수 추정.
+  // TTS를 만들면 SRT가 실제 오디오 길이를 담으므로 그게 정답이다. 예전엔 백엔드
+  // 추정 씬 시간을 SRT보다 먼저 믿어서, 자막(TTS 실측)과 장면 영상(추정)이 서로
+  // 다른 시각에 시작해 "자막이 영상보다 먼저/늦게 뜨는" 문제가 있었다(사용자 보고).
+  // 백엔드 씬 시간은 TTS 전 화면 표시용으로만 쓰고, SRT가 생기면 밀어낸다.
   // 인자로 scenes 를 받지 않고 content 를 클로저로 읽는다 — 호출처가 22곳이라
   // 시그니처를 바꾸면 놓치는 곳이 생긴다.
   const getTimelineRange = React.useCallback((
@@ -619,19 +699,11 @@ function App() {
       return { start: "0.0", end: "0.0", duration: "0.0" };
     }
 
-    // 0) 백엔드가 계산해 준 씬 시간이 있으면 그게 정답
-    const sc = content?.scenes?.[currentIdx];
-    if (sc && typeof sc.time_start === 'number' && typeof sc.time_end === 'number') {
-      return {
-        start: sc.time_start.toFixed(2),
-        end: sc.time_end.toFixed(2),
-        duration: (sc.time_end - sc.time_start).toFixed(2),
-      };
-    }
-
-    // 1. SRT 데이터가 있으면 SRT 우선 사용
-    // 씬의 길이는 현재 자막 시작부터 다음 자막 시작까지 (공백 포함)로 계산해야 이미지 싱크가 맞음
-    // 자막 분할로 srtData가 script보다 많을 수 있어 scene 필드 우선 매칭
+    // 1) 실제 오디오(SRT) 타이밍을 최우선으로 쓴다. 자막은 TTS 실측 시간으로
+    //    찍히는데 영상 장면을 백엔드 추정 시간으로 깔면 자막보다 영상이 먼저/늦게
+    //    나와 어긋난다(사용자 보고). 실측이 있으면 실측이 정답이다.
+    //    씬 길이 = 현재 자막 시작 ~ 다음 씬 자막 시작(공백 포함) → 자막·영상 시작 일치.
+    //    자막 분할로 srtData가 script보다 많을 수 있어 scene 필드 우선 매칭.
     const scoped = (srtData || []).filter((s) => (s as { scene?: number }).scene === currentIdx);
     if (scoped.length > 0) {
       const start = scoped[0].start;
@@ -657,7 +729,7 @@ function App() {
       const item = srtData[currentIdx];
       const start = item.start;
       let end = item.end;
-      
+
       // 다음 자막이 있다면 다음 자막의 시작을 이 씬의 끝으로 간주하여 gap을 채움
       if (currentIdx < srtData.length - 1) {
         end = srtData[currentIdx + 1].start;
@@ -665,17 +737,27 @@ function App() {
         // 마지막 자막인 경우 끝에 gapDuration 정도 여유를 추가
         end = item.end + gapDuration;
       }
-      
+
       const duration = end - start;
-      
-      return { 
-        start: start.toFixed(2), 
-        end: end.toFixed(2), 
-        duration: duration.toFixed(2) 
+
+      return {
+        start: start.toFixed(2),
+        end: end.toFixed(2),
+        duration: duration.toFixed(2)
       };
     }
 
-    // 2. SRT 데이터가 없을 때만 기본 계산값 사용
+    // 2) SRT가 아직 없으면 백엔드가 계산해 준 씬 시간(추정치)을 쓴다.
+    const sc = content?.scenes?.[currentIdx];
+    if (sc && typeof sc.time_start === 'number' && typeof sc.time_end === 'number') {
+      return {
+        start: sc.time_start.toFixed(2),
+        end: sc.time_end.toFixed(2),
+        duration: (sc.time_end - sc.time_start).toFixed(2),
+      };
+    }
+
+    // 3) SRT도 씬 시간도 없을 때만 글자수 추정값 사용
     let start = 0;
     for (let i = 0; i < currentIdx; i++) {
       const item = data[i];
@@ -788,16 +870,23 @@ function App() {
         if (parsed.voiceRate) setVoiceRate(parsed.voiceRate);
         if (parsed.subtitleSize) setSubtitleSize(parsed.subtitleSize);
         if (parsed.srtData) setSrtData(parsed.srtData);
-        if (parsed.captionStyle) setCaptionStyle((prev) => ({ ...prev, ...parsed.captionStyle }));
+        if (parsed.captionStyle) setCaptionStyle((prev) => ({ ...prev, ...migrateCaptionStyle(parsed.captionStyle) }));
+        if (parsed.pinnedTop) setPinnedTop({
+          enabled: !!parsed.pinnedTop.enabled,
+          text: String(parsed.pinnedTop.text || ''),
+        });
         if (parsed.transition) setTransition(parsed.transition);
         if (parsed.videoFilter) setVideoFilter(parsed.videoFilter);
         if (parsed.mediaFit) setMediaFit(parsed.mediaFit);
         if (parsed.zoomPct) setZoomPct(parsed.zoomPct);
+        if (parsed.squeezePct) setSqueezePct(parsed.squeezePct);
         if (parsed.bgStyle) setBgStyle(parsed.bgStyle);
         if (parsed.bgColor) setBgColor(parsed.bgColor);
         if (parsed.sceneFits) setSceneFits(parsed.sceneFits);
         if (parsed.sceneFilters) setSceneFilters(parsed.sceneFilters);
         if (parsed.stickers) setStickers(parsed.stickers);
+        if (parsed.bandLayout) setBandLayout({ ...DEFAULT_BAND_LAYOUT, ...parsed.bandLayout });
+        if (parsed.travelState) setTravelState((prev) => ({ ...prev, ...rehydrateTravelState(parsed.travelState) as TravelStatePatch }));
       } catch (e) {
         console.error('Failed to load project from localStorage', e);
       }
@@ -813,51 +902,86 @@ function App() {
     loadedRef.current = true;
   }, [projectId]);
 
+  // 프로젝트 전체 스냅샷 단일 빌더 (자동저장·수동저장·종료시 공용).
+  // 필드가 빠지면 복원 때 조용히 날아간다(실측: 타임라인 편집·클립이 증발) —
+  // 새로 상태를 추가하면 여기와 아래 useEffect 의존성에도 넣는다.
+  const buildProjectData = React.useCallback(() => ({
+    projectId,
+    currentStep,
+    activeMenu,
+    url,
+    directText,
+    projectName,
+    duration,
+    inputType,
+    article,
+    content,
+    audio,
+    visualCandidates,
+    selectedVisuals: sanitizeSelectedVisuals(selectedVisuals),
+    extraMedia,
+    clipTrims,
+    sceneLayouts,
+    showSceneCaptions,
+    voiceMap,
+    selectedEngine,
+    selectedLanguage,
+    voiceSettings,
+    gapDuration,
+    cutSpeed,
+    scriptId,
+    voiceRate,
+    subtitleSize,
+    subtitleStyle,
+    captionStyle,
+    aspectRatio,
+    audioEdit,
+    srtData,
+    sceneDurations,
+    transition,
+    videoFilter,
+    sceneFilters,
+    stickers,
+    mediaFit,
+    bgStyle,
+    bgColor,
+    sceneFits,
+    zoomPct,
+    squeezePct,
+    bandLayout,
+    pinnedTop,
+    recipePreset,
+    travelState: sanitizeTravelState(travelState),
+    lastModified: new Date().toISOString(),
+  }), [
+    projectId, currentStep, activeMenu, url, directText, projectName, duration,
+    inputType, article, content, audio, visualCandidates,
+    selectedVisuals, extraMedia, clipTrims, sceneLayouts, showSceneCaptions,
+    voiceMap, selectedEngine, selectedLanguage,
+    voiceSettings, gapDuration, cutSpeed, scriptId, voiceRate, subtitleSize,
+    subtitleStyle, captionStyle, aspectRatio, audioEdit, srtData, sceneDurations,
+    transition, videoFilter, sceneFilters, stickers, mediaFit, bgStyle, bgColor,
+    sceneFits, zoomPct, squeezePct, bandLayout, pinnedTop, recipePreset, travelState,
+  ]);
+
+  // 백엔드 저장 실패해도 조용히 넘긴다 (다음 자동저장 때 재시도).
+  const flushBackendSave = React.useCallback(async () => {
+    const body = pendingBackendBodyRef.current;
+    if (!body) return;
+    try {
+      await api.saveProject(body);
+      pendingBackendBodyRef.current = null;
+    } catch (e) {
+      console.error('자동저장(백엔드) 실패, 다음 기회에 재시도:', e);
+    }
+  }, []);
+
   // Persistence: Save to LocalStorage (로드 완료 전에는 저장 금지 — 복원 데이터 덮어쓰기 방지)
+  // + 백엔드 자동저장 (디바운스 8초). 목록에서 여는 복사본이 최신 유지된다.
   useEffect(() => {
     if (!loadedRef.current) return;
-    const projectData = {
-      projectId,
-      currentStep,
-      activeMenu,
-      url,
-      directText,
-      projectName,
-      duration,
-      inputType,
-      article,
-      content,
-      audio,
-      visualCandidates,
-      selectedVisuals,
-      voiceMap,
-      selectedEngine,
-      selectedLanguage,
-      voiceSettings,
-      gapDuration,
-      cutSpeed,
-      scriptId,
-      voiceRate,
-      subtitleSize,
-      srtData,
-      captionStyle,
-      transition,
-      videoFilter,
-      sceneFilters,
-      stickers,
-      mediaFit,
-      bgStyle,
-      bgColor,
-      sceneFits,
-      zoomPct,
-      // 프로젝트마다 달라야 하는 제작 설정. 빠져서 다른 프로젝트를 열면
-      // 이전 프로젝트의 대본 프리셋/자막 스타일이 딸려 온다(실측).
-      subtitleStyle,
-      showSceneCaptions,
-      recipePreset,
-      lastModified: new Date().toISOString()
-    };
-    
+    const projectData = buildProjectData();
+
     // Save project data (모바일 웹뷰 quota 초과 대비 — 실패해도 백엔드 저장은 별도 유지)
     try {
       localStorage.setItem(`video-creator-project-${projectId}`, JSON.stringify(projectData));
@@ -871,13 +995,13 @@ function App() {
     try {
       const projectsList = JSON.parse(projectsListStr);
       const index = projectsList.findIndex((p: { id: string }) => p.id === projectId);
-      const projectMeta = { 
-        id: projectId, 
-        projectName: projectName, 
+      const projectMeta = {
+        id: projectId,
+        projectName: projectName,
         lastModified: projectData.lastModified,
         currentStep: projectData.currentStep
       };
-      
+
       if (index >= 0) {
         projectsList[index] = projectMeta;
       } else {
@@ -887,14 +1011,39 @@ function App() {
     } catch (e) {
       console.error('Failed to update projects list', e);
     }
-  }, [
-    projectId, currentStep, activeMenu, url, directText, projectName, duration, 
-    inputType, article, content, audio, visualCandidates, 
-    selectedVisuals, clipTrims, sceneLayouts, showSceneCaptions, extraMedia, voiceMap, selectedEngine, selectedLanguage, 
-    voiceSettings, gapDuration, cutSpeed, scriptId, voiceRate, subtitleSize, srtData, captionStyle,
-    subtitleStyle, recipePreset,
-    transition, videoFilter, sceneFilters, stickers, mediaFit, bgStyle, bgColor, sceneFits
-  ]);
+
+    pendingBackendBodyRef.current = {
+      projectId,
+      script: content?.script || [],
+      scenes: content?.scenes || [],
+      meta: { ...projectData, id: projectId },
+    };
+    if (backendSaveTimerRef.current) window.clearTimeout(backendSaveTimerRef.current);
+    backendSaveTimerRef.current = window.setTimeout(() => {
+      backendSaveTimerRef.current = null;
+      flushBackendSave();
+    }, 8000);
+    return () => {
+      if (backendSaveTimerRef.current) {
+        window.clearTimeout(backendSaveTimerRef.current);
+        backendSaveTimerRef.current = null;
+      }
+    };
+  }, [buildProjectData, projectId, content, projectName]);
+
+  // 탭 종료 시 대기 중인 백엔드 저장을 best-effort로 플러시한다.
+  useEffect(() => {
+    const onUnload = () => {
+      try {
+        const body = pendingBackendBodyRef.current;
+        if (!body || !loadedRef.current) return;
+        const blob = new Blob([JSON.stringify(body)], { type: 'application/json' });
+        navigator.sendBeacon(`${API_BASE_URL}/projects`, blob);
+      } catch { /* 종료 시점이라 무시 */ }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, []);
 
   // 새 대본이 오면 이전 주제의 시각 상태를 버린다 (같은 프로젝트에서 주제 변경 시
   // 옛날 후보/선택이 남아 bulk 수집 skip + 옛날 썸네일이 보이는 문제 방지).
@@ -915,7 +1064,7 @@ function App() {
       setUrl('');
       setDirectText('');
       setProjectName('새 프로젝트');
-      setDuration(60);
+      setDuration(30);
       setInputType('url');
       setStep1Phase('pick');
       setArticle(null);
@@ -964,11 +1113,13 @@ function App() {
       setVideoFilter('none');
       setMediaFit('fit');
       setZoomPct(100);
+      setSqueezePct(100);
       setBgStyle('blur');
       setBgColor('#000000');
       setSceneFits({});
       setSceneFilters({});
       setStickers([]);
+      setBandLayout(DEFAULT_BAND_LAYOUT);
       setAudioEdit({
         bgm_path: null,
         bgm_volume: 0.2,
@@ -1026,7 +1177,11 @@ function App() {
         if (mergedData.voiceRate) setVoiceRate(mergedData.voiceRate);
         if (mergedData.subtitleSize) setSubtitleSize(mergedData.subtitleSize);
         if (mergedData.subtitleStyle) setSubtitleStyle(mergedData.subtitleStyle);
-        if (mergedData.captionStyle) setCaptionStyle((prev) => ({ ...prev, ...mergedData.captionStyle }));
+        if (mergedData.captionStyle) setCaptionStyle((prev) => ({ ...prev, ...migrateCaptionStyle(mergedData.captionStyle) }));
+        if (mergedData.pinnedTop) setPinnedTop({
+          enabled: !!mergedData.pinnedTop.enabled,
+          text: String(mergedData.pinnedTop.text || ''),
+        });
         // 대본 프리셋을 안 복원하면 다른 프로젝트를 열 때 이전 프로젝트의
         // 톤/구조/CTA가 딸려온다(저장 시 빠졌으므로 로드 시도 없었음).
         if (mergedData.recipePreset) {
@@ -1036,11 +1191,14 @@ function App() {
         if (mergedData.videoFilter) setVideoFilter(mergedData.videoFilter);
         if (mergedData.mediaFit) setMediaFit(mergedData.mediaFit);
         if (mergedData.zoomPct) setZoomPct(mergedData.zoomPct);
+        if (mergedData.squeezePct) setSqueezePct(mergedData.squeezePct);
         if (mergedData.bgStyle) setBgStyle(mergedData.bgStyle);
         if (mergedData.bgColor) setBgColor(mergedData.bgColor);
         if (mergedData.sceneFits) setSceneFits(mergedData.sceneFits);
         if (mergedData.sceneFilters) setSceneFilters(mergedData.sceneFilters);
         if (mergedData.stickers) setStickers(mergedData.stickers);
+        if (mergedData.bandLayout) setBandLayout({ ...DEFAULT_BAND_LAYOUT, ...mergedData.bandLayout });
+        if (mergedData.travelState) setTravelState((prev) => ({ ...prev, ...rehydrateTravelState(mergedData.travelState) as TravelStatePatch }));
         if (mergedData.aspectRatio) setAspectRatio(mergedData.aspectRatio);
         if (mergedData.audioEdit) setAudioEdit(mergedData.audioEdit);
         if (mergedData.srtData) {
@@ -1112,37 +1270,7 @@ function App() {
 
   const handleSaveProject = React.useCallback(async () => {
     setIsSaving(true);
-    
-    const projectData = {
-      projectId,
-      currentStep,
-      activeMenu,
-      url,
-      directText,
-      projectName,
-      duration,
-      inputType,
-      article,
-      content,
-      audio,
-      visualCandidates,
-      selectedVisuals,
-      voiceMap,
-      selectedEngine,
-      selectedLanguage,
-      voiceSettings,
-      gapDuration,
-          cutSpeed,
-          scriptId,
-          voiceRate,
-          subtitleStyle,
-      aspectRatio,
-      audioEdit,
-      srtData,
-      sceneDurations,
-      lastModified: new Date().toISOString()
-    };
-    
+
     try {
       if (!projectId) {
         setError('프로젝트 ID가 없습니다. 새 프로젝트를 생성해주세요.');
@@ -1150,60 +1278,28 @@ function App() {
         return;
       }
 
+      const projectData = buildProjectData();
+      // 대기 중인 자동저장 타이머는 취소 (지금 저장한다).
+      if (backendSaveTimerRef.current) {
+        window.clearTimeout(backendSaveTimerRef.current);
+        backendSaveTimerRef.current = null;
+      }
+
       // 1. Save to LocalStorage (as backup)
       localStorage.setItem(`video-creator-project-${projectId}`, JSON.stringify(projectData));
       localStorage.setItem('video-creator-current-project-id', projectId);
 
       // 2. Save to Backend
-      await api.saveProject({
-        projectId: projectId,
+      const body = {
+        projectId,
         script: content?.script || [],
         scenes: content?.scenes || [],
-        meta: {
-          id: projectId,
-          currentStep,
-          activeMenu,
-          url,
-          directText,
-          projectName,
-          duration,
-          inputType,
-          article,
-          audio,
-      visualCandidates,
-      selectedVisuals,
-      clipTrims,
-      sceneLayouts,
-      showSceneCaptions,
-      extraMedia,
-      voiceMap,
-          selectedEngine,
-          selectedLanguage,
-          voiceSettings,
-      gapDuration,
-          cutSpeed,
-          scriptId,
-          voiceRate,
-          subtitleSize,
-          subtitleStyle,
-          captionStyle,
-          aspectRatio,
-          audioEdit,
-          srtData,
-          sceneDurations,
-          transition,
-          videoFilter,
-          sceneFilters,
-          stickers,
-          mediaFit,
-          bgStyle,
-          bgColor,
-          sceneFits,
-          zoomPct,
-          lastModified: new Date().toISOString()
-        }
-      });
-      
+        meta: { ...projectData, id: projectId },
+      };
+      pendingBackendBodyRef.current = body;
+      await api.saveProject(body);
+      pendingBackendBodyRef.current = null;
+
       // Update projects list from backend
       const projectsData = await api.listProjects();
       if (projectsData) {
@@ -1218,13 +1314,7 @@ function App() {
         setIsSaving(false);
       }, 800);
     }
-  }, [
-    projectId, currentStep, activeMenu, url, directText, projectName, 
-    duration, inputType, article, content, audio, visualCandidates, 
-    selectedVisuals, voiceMap, selectedEngine, selectedLanguage, 
-    voiceSettings, gapDuration, cutSpeed, scriptId, voiceRate, subtitleSize, subtitleStyle, captionStyle, aspectRatio, audioEdit,
-    srtData, sceneDurations, transition, videoFilter, sceneFilters, stickers, mediaFit, bgStyle, bgColor, sceneFits, zoomPct
-  ]);
+  }, [buildProjectData, projectId, content]);
 
   const updatePlayAllState = (val: boolean) => {
     isPlayAllPreviewRef.current = val;
@@ -2063,7 +2153,7 @@ function App() {
           id: idx + 1,
           start: parseFloat(range.start),
           end: parseFloat(range.end),
-          text: item.text,
+          text: stripTrailingPeriod(item.text),
           scene: idx
         });
       });
@@ -2402,10 +2492,21 @@ function App() {
 
       const editedSrtContent = formatSRT(srtList);
 
-      // 씬 자막(상단 밴드): Step2의 씬별 subtitle을 씬 구간에 맞춰 전달
-      const sceneCaptions = showSceneCaptions
+      // 씬 자막(상단 밴드): 고정 모드면 이 문구 하나로 시작~끝까지.
+      // 아니면 Step2의 씬별 subtitle을 씬 구간에 맞춰 전달.
+      const pinnedText = (pinnedTop.enabled ? pinnedTop.text : '').trim();
+      const sceneCaptions = pinnedText
+        ? (() => {
+          let totalEnd = 0;
+          contentData.scenes.forEach((_, idx) => {
+            const r = getRange(idx);
+            if (r.end > totalEnd) totalEnd = r.end;
+          });
+          return totalEnd > 0 ? [{ start: 0, end: totalEnd, text: pinnedText }] : [];
+        })()
+        : showSceneCaptions
         ? contentData.scenes.flatMap((scene, idx) => {
-            const text = (scene.subtitle || '').trim();
+            const text = stripTrailingPeriod((scene.subtitle || '').trim());
             if (!text) return [];
             const range = getRange(idx);
             const start = range.start;
@@ -2422,7 +2523,9 @@ function App() {
         output_name: `video_${Date.now()}`,
         subtitle_style: {
           ...subtitleStyle,
-          bg_color: subtitleStyle.bg_color === 'transparent' ? undefined : subtitleStyle.bg_color
+          // 반드시 null로 보낸다. undefined면 키가 사라져 백엔드 기본값
+          // rgba(0,0,0,0.45)이 들어와 '배경 없음'이 실제로는 안 꺼진다.
+          bg_color: subtitleStyle.bg_color === 'transparent' ? null : subtitleStyle.bg_color
         },
         audio_edit: {
           ...audioEdit,
@@ -2435,7 +2538,11 @@ function App() {
         edited_srt: editedSrtContent, // 백엔드에서 이 필드를 처리하도록 함
         aspect_ratio: aspectRatio, // 화면 비율 추가
         scene_captions: sceneCaptions,
-        transition: transition,
+        // 여행은 장면 전환 크로스페이드를 기본으로 (끊김·어색 완화).
+        // 사용자가 골랐으면(type != none) 그걸 존중한다.
+        transition: (templateId === 'travel_short' && transition.type === 'none'
+          ? { type: 'crossfade', duration: 0.5 }
+          : transition),
         video_filter: videoFilter,
         scene_filters: sceneFilters,
         stickers: stickers,
@@ -2444,9 +2551,15 @@ function App() {
         bg_style: bgStyle,
         bg_color: bgColor,
         fit_zoom: zoomPct / 100,
+        squeeze: squeezePct / 100,
+        band_layout: bandLayout.enabled ? bandLayout : { ...bandLayout, enabled: false },
+        // 편집창에서 드래그로 정한 "어디를 보여줄지"를 렌더에 그대로 넘긴다.
+        // Ken Burns 는 이 프레이밍 위에서만 살짝 더 움직인다.
+        scene_layouts: sceneLayouts,
         caption_style: {
           ...captionStyle,
-          bg_color: captionStyle.bg_color === 'transparent' ? undefined : captionStyle.bg_color
+          // 위와 같은 이유: transparent를 undefined로 보내면 밴드가 켜진 채 렌더된다.
+          bg_color: captionStyle.bg_color === 'transparent' ? null : captionStyle.bg_color
         }
       });
       setRenderResult(data);
@@ -2456,6 +2569,308 @@ function App() {
       }
     } catch (err: unknown) {
       setError((err as Error).message || '비디오 렌더링 중 오류가 발생했습니다. 서버 상태를 확인해주세요.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ── CapCut으로 보내기: 타임라인 → 데스크톱 초안 ────
+  // 이미지·영상(트림 포함) + 내레이션 + BGM + 자막 + 상단 캡션을
+  // CapCut 초안 폴더에 직접 만든다. 렌더 조립과 같은 재료를 쓴다.
+  const handleCapCutExport = async () => {
+    if (!content?.scenes?.length) {
+      setError('보낼 타임라인이 없습니다.');
+      return;
+    }
+    const missing = content.scenes.map((_, idx) =>
+      (!selectedVisuals[idx] || selectedVisuals[idx].length === 0) ? idx + 1 : null
+    ).filter((x): x is number => x !== null);
+    if (missing.length > 0) {
+      alert(`아직 시각 자료가 없는 장면이 있습니다 (장면 ${missing.join(', ')}). 각 장면에서 직접 선택해주세요.`);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setProgress({
+      step: 'capcut',
+      status: 'exporting',
+      progress: 5,
+      message: 'CapCut 초안을 만드는 중입니다...',
+    });
+    try {
+      const scenes = content.scenes.map((_, idx) => {
+        const r = getTimelineRange(content.script, idx);
+        return {
+          clips: selectedVisuals[idx] || [],
+          trims: clipTrims[idx] || {},
+          start: parseFloat(r.start),
+          end: parseFloat(r.end),
+        };
+      });
+      const srt = srtData.map((s) => ({ text: s.text, start: s.start, end: s.end }));
+      const pinnedCap = (pinnedTop.enabled ? pinnedTop.text : '').trim();
+      const captions = pinnedCap
+        ? (() => {
+          let totalEnd = 0;
+          content.scenes.forEach((_, idx) => {
+            const r = getTimelineRange(content.script, idx);
+            const e = parseFloat(r.end);
+            if (e > totalEnd) totalEnd = e;
+          });
+          return totalEnd > 0 ? [{ text: pinnedCap, start: 0, end: totalEnd }] : [];
+        })()
+        : showSceneCaptions
+        ? content.scenes.flatMap((scene, idx) => {
+          const text = (scene.subtitle || '').trim();
+          if (!text) return [];
+          const r = getTimelineRange(content.script, idx);
+          const start = parseFloat(r.start);
+          const end = parseFloat(r.end);
+          if (!(end > start)) return [];
+          return [{ text, start, end }];
+        })
+        : [];
+      const data = await api.exportCapCut({
+        project_name: content.projectName || 'you-generator',
+        aspect: aspectRatio,
+        fps: 30,
+        scenes,
+        srt,
+        captions,
+        // 자막·캡션 스타일도 함께 (위치·크기·색·배경·모서리)
+        subtitle_style: {
+          font_size: subtitleStyle.font_size,
+          color: subtitleStyle.color,
+          stroke_color: subtitleStyle.stroke_color,
+          stroke_width: subtitleStyle.stroke_width,
+          text_align: subtitleStyle.text_align,
+          bg_color: subtitleStyle.bg_color,
+          y_offset: subtitleStyle.y_offset,
+          border_radius: (subtitleStyle as { border_radius?: string }).border_radius,
+        },
+        caption_style: {
+          font_size: captionStyle.font_size,
+          color: captionStyle.color,
+          stroke_color: captionStyle.stroke_color,
+          stroke_width: captionStyle.stroke_width,
+          text_align: captionStyle.text_align,
+          bg_color: captionStyle.bg_color,
+          y_offset: captionStyle.y_offset,
+          border_radius: captionStyle.border_radius,
+        },
+        // 최종 렌더와 같은 틀. CapCut은 소재를 원본 크기로 놓으므로
+        // 밴드/핏/프레이밍을 서버에서 미리 구워야 화면이 같아진다.
+        media_fit: mediaFit,
+        scene_fits: sceneFits,
+        bg_style: bgStyle,
+        bg_color: bgColor,
+        fit_zoom: zoomPct / 100,
+        squeeze: squeezePct / 100,
+        band_layout: bandLayout.enabled ? bandLayout : { ...bandLayout, enabled: false },
+        scene_layouts: sceneLayouts,
+        audio_path: (audio as { audio_path?: string } | null)?.audio_path || '',
+        bgm_path: (audioEdit as { bgm_path?: string })?.bgm_path || '',
+        bgm_volume: (audioEdit as { bgm_volume?: number })?.bgm_volume ?? 0.2,
+      }) as {
+        draft_name?: string; draft_dir?: string; capcut_found?: boolean;
+        counts?: { clips?: number; audio?: number; subtitles?: number; captions?: number };
+        warnings?: string[];
+      };
+      const c = data.counts || {};
+      const w = data.warnings || [];
+      alert([
+        'CapCut 초안 생성 완료',
+        `이름: ${data.draft_name || ''}`,
+        `위치: ${data.draft_dir || ''}`,
+        `클립 ${c.clips ?? 0}개 · 음성 ${c.audio ?? 0}개 · 자막 ${c.subtitles ?? 0}개 · 캡션 ${c.captions ?? 0}개`,
+        data.capcut_found
+          ? 'CapCut을 열면 초안 목록에 뜹니다 (없으면 재시작).'
+          : '이 PC에 CapCut 폴더가 없어 내보내기 폴더에 만들었습니다. 폴더째 CapCut 초안 폴더로 복사하세요.',
+        ...w.slice(0, 3).map((x) => `주의: ${x}`),
+      ].join('\n'));
+    } catch (err: unknown) {
+      setError((err as Error).message || 'CapCut 보내기에 실패했습니다.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ── 사이드바 2단계(서브메뉴) 진입 처리 ──────────────────────────
+  // 큰 메뉴는 사이드바가 네비게이션의 유일한 원천이다.
+  // AI 자동화 영상 → 카테고리까지 바로 골라 1단계 입력 화면으로,
+  // AI 마케팅 → 도구를 바로 열고, AI 포스팅 → 해당 섹션으로 이동.
+  const handleSelectSub = (menu: MenuId, childId: string) => {
+    setActiveMenu(menu);
+    setActiveSub(childId);
+    const child = findNavChild(menu, childId);
+    if (menu === 'Home') {
+      setCurrentStep(1);
+      if (child?.tplId) {
+        setTemplateId(child.tplId);
+        if (child.cat) setShortsCategory(child.cat);
+      }
+      setStep1Phase('input');
+      return;
+    }
+    if (menu === 'Posting') setPostingFocus(childId);
+  };
+
+  // ── 스테퍼 "← 이전": 현재 화면의 바로 이전 화면으로 ──────────────
+  const handleStepBack = () => {
+    if (currentStep > 1) {
+      goToStep(currentStep - 1);
+      return;
+    }
+    // 1단계 입력 → 카테고리 선택(소메뉴)
+    setStep1Phase('pick');
+  };
+
+  // ── 쇼핑 쇼츠: 대본 3안 중 하나를 고르면 2단계로 넘어간다 ────
+  const [shopVariants, setShopVariants] = useState<ShopVariantResult | null>(null);
+
+  const handleShopVariants = (r: ShopVariantResult) => {
+    setShopVariants(r);
+    setStep1Phase('input');
+  };
+
+  const handleShopPick = (v: ShopVariant) => {
+    const script = v.script.map((s, i) => ({
+      scene_index: i,
+      speaker: s.speaker || '나레이터',
+      text: s.text,
+      subtitle: (v.scenes[i]?.subtitle as string) || s.text,
+    }));
+    const scenes = v.scenes.map((sc, i) => {
+      const visual = (sc.visual || {}) as Record<string, string>;
+      return {
+        ...visual,
+        keyword: visual.keyword || shopState.product,
+        description: visual.description || '',
+        section: (sc.section as string) || 'MAIN',
+        stock_query: visual.stock_query || '',
+        filming_guide: visual.filaming_guide || '',
+        subtitle: (sc.subtitle as string) || '',
+        time_start: sc.time_start as number,
+        time_end: sc.time_end as number,
+        affiliate_disclosure: !!sc.affiliate_disclosure,
+        index: i + 1,
+      };
+    });
+    const content: AppContent = {
+      script,
+      scenes,
+      total_duration: v.total_duration,
+      target_duration: v.target_duration,
+      title: v.title,
+      hook_idea: v.hook_line,
+      grounded: false,
+    };
+    const article: Article = {
+      title: v.title,
+      summary: v.hook_line,
+      url: shopState.product,
+      disclosure: shopVariants?.disclosure,
+    };
+    setArticle(article);
+    setContent(content);
+    setSrtData([]); setSrtScriptSig(null);
+    setAudio(null); setAudioScriptSig(null);
+    setCurrentStep(2);
+  };
+
+  // ── 여행 쇼츠: 대본 3안 중 하나를 고르면 2단계로 넘어간다 ────
+  const [travelVariants, setTravelVariants] = useState<ShopVariantResult | null>(null);
+
+  const handleTravelVariants = (r: ShopVariantResult) => {
+    setTravelVariants(r);
+    setStep1Phase('input');
+  };
+
+  const handleTravelPick = async (v: ShopVariant) => {
+    // 올린 숙소 사진을 서버에 올려 장면에 미리 매핑한다.
+    // (안 하면 4단계에서 스톡을 직접 골라야 한다)
+    setLoading(true);
+    try {
+      const uploaded: string[] = [];
+      const uploadedPaths: string[] = [];
+      const nextImgs = [...travelState.images];
+      for (let i = 0; i < nextImgs.length; i++) {
+        const img = nextImgs[i];
+        if (img.serverUrl) {
+          uploaded.push(img.serverUrl);
+          // serverPath가 없으면(구 상태) URL로는 클립을 못 만드니 빈 값
+          uploadedPaths.push(img.serverPath || '');
+          continue;
+        }
+        const f = img.file;
+        if (!f) throw new Error('사진 파일이 없습니다. 사진을 다시 올려주세요.');
+        const up = await api.uploadAsset(f);
+        const url = (up as { url?: string }).url;
+        if (!url) throw new Error('사진 업로드에 실패했습니다.');
+        const pth = (up as { path?: string }).path || '';
+        nextImgs[i] = { ...img, serverPath: pth, serverUrl: url };
+        uploaded.push(url);
+        uploadedPaths.push(pth);
+      }
+      setTravelState({ ...travelState, images: nextImgs });
+      const script = v.script.map((s, i) => ({
+        scene_index: i,
+        speaker: s.speaker || '나레이터',
+        text: s.text,
+        subtitle: (v.scenes[i]?.subtitle as string) || s.text,
+      }));
+      const scenes = v.scenes.map((sc, i) => {
+        const visual = (sc.visual || {}) as Record<string, unknown>;
+        return {
+          ...(visual as Record<string, string>),
+          keyword: (visual.keyword as string) || (travelState.analysis as Record<string, string> | null)?.accomm_type || '숙소',
+          description: (visual.description as string) || '',
+          section: (sc.section as string) || 'MAIN',
+          stock_query: (visual.stock_query as string) || '',
+          filming_guide: (visual.filming_guide as string) || '',
+          subtitle: (sc.subtitle as string) || '',
+          time_start: sc.time_start as number,
+          time_end: sc.time_end as number,
+          index: i + 1,
+        };
+      });
+      // 장면 ↔ 사진 매핑을 4단계 후보 + 선택에 미리 심는다.
+      // path(실경로)도 함께 넣어 4단계 클립 만들기에서 바로 쓰게 한다.
+      if (uploaded.length) {
+        const media: Record<number, StockVideo[]> = {};
+        const sel: Record<number, string[]> = {};
+        scenes.forEach((sc, i) => {
+          const idx = Number((sc as Record<string, unknown>).image_index ?? (i % uploaded.length)) % uploaded.length;
+          const url = uploaded[idx];
+          const item = { url, path: uploadedPaths[idx] || url, preview: url, kind: 'image', source: 'upload' } as StockVideo;
+          media[i] = [item];
+          sel[i] = [url];
+        });
+        setExtraMedia(media);
+        setSelectedVisuals(sel);
+      }
+      const analysis = (travelState.analysis || {}) as Record<string, string>;
+      const content: AppContent = {
+        script,
+        scenes,
+        total_duration: v.total_duration,
+        target_duration: v.target_duration,
+        title: v.title,
+        hook_idea: v.hook_line,
+        grounded: false,
+      };
+      const article: Article = {
+        title: v.title,
+        summary: v.hook_line,
+        url: travelState.hint || analysis.accomm_type || '여행 숙소',
+      };
+      setArticle(article);
+      setContent(content);
+      setSrtData([]); setSrtScriptSig(null);
+      setAudio(null); setAudioScriptSig(null);
+      setCurrentStep(2);
+    } catch (e) {
+      setError((e as Error).message || '사진 업로드에 실패했습니다.');
     } finally {
       setLoading(false);
     }
@@ -2478,28 +2893,31 @@ function App() {
         className="hidden"
       />
 
-      <Sidebar 
-        activeMenu={activeMenu} 
+      <Sidebar
+        activeMenu={activeMenu}
         setActiveMenu={(menu) => {
           if (menu === 'Editor') {
             openEditorMenu();
           } else {
             setActiveMenu(menu);
           }
-        }} 
+        }}
+        activeSub={activeSub}
+        onSelectSub={handleSelectSub}
       />
 
       {/* Right column: 헤더는 사이드바 바로 오른쪽에 고정, 레일은 헤더 아래 행에 도킹 */}
       <div className="flex-1 flex flex-col relative min-w-0 min-h-0 overflow-hidden">
         <Header
           activeMenu={activeMenu}
+          activeSub={activeSub}
           handleNewProject={handleNewProject}
           handleSaveProject={handleSaveProject}
           isSaving={isSaving}
         />
         <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
       {/* 제작 설정 레일: 헤더 아래 행에 도킹. 카테고리를 고른 뒤(input)부터 표시. 접으면 펼치기 버튼만 */}
-      {activeMenu === 'Home' && homeHub === 'auto' && currentStep === 1 && step1Phase === 'input' && (
+      {activeMenu === 'Home' && currentStep === 1 && step1Phase === 'input' && (
         presetRailOpen ? (
         <aside className="w-80 shrink-0 h-full min-h-0 overflow-y-auto custom-scrollbar bg-white border-r border-gray-200 z-10">
           <button
@@ -2513,6 +2931,7 @@ function App() {
           </button>
           <VideoPresetPanel
             bare
+            templateId={templateId}
             aspectRatio={aspectRatio}
             setAspectRatio={setAspectRatio}
             duration={duration}
@@ -2532,6 +2951,9 @@ function App() {
             setVideoModel={setVideoModel}
             hasMinimaxKey={!!(config?.minimax_api_key as string)}
             hasFalKey={!!(config?.fal_key as string)}
+            hasGoogleKey={!!(config?.gemini_api_key as string)}
+            hasKieKey={(providerKeys?.i2v?.providers ?? []).some(
+              (p) => p.key_env === 'kie_api_key' && p.has_key)}
             recipePreset={recipePreset}
             setRecipePreset={setRecipePreset}
             mediaFit={mediaFit}
@@ -2541,7 +2963,11 @@ function App() {
             bgColor={bgColor}
             setBgColor={setBgColor}
             zoomPct={zoomPct}
-            setZoomPct={setZoomPct}
+        setZoomPct={setZoomPct}
+        squeezePct={squeezePct}
+        setSqueezePct={setSqueezePct}
+        bandLayout={bandLayout}
+        setBandLayout={setBandLayout}
             subtitlePreset={subtitleStyle.preset}
             onSubtitlePresetChange={(id) => setSubtitleStyle((prev) => {
               const preset = (subtitlePresets as Record<string, Partial<typeof prev>>)[id];
@@ -2562,17 +2988,21 @@ function App() {
               // 패널이 거짓말을 한다. 이전 배율 대비 비율을 상단에도 그대로 적용한다.
               setCaptionStyle((prev) => ({
                 ...prev,
-                font_size: Math.max(8, Math.round((prev.font_size || 13) * (factor / prevFactor))),
+                font_size: Math.max(8, Math.round((prev.font_size || 20) * (factor / prevFactor))),
               }));
             }}
             showSubtitles={subtitleStyle.show_subtitles}
             onToggleSubtitles={(v) => setSubtitleStyle((prev) => ({ ...prev, show_subtitles: v }))}
             subtitleY={subtitleStyle.y_offset ?? 85}
             onSubtitleYChange={(y) => setSubtitleStyle((prev) => ({ ...prev, y_offset: y }))}
+            subtitleRadius={subtitleStyle.border_radius ?? 'square'}
+            onSubtitleRadiusChange={(r) => setSubtitleStyle((prev) => ({ ...prev, border_radius: r }))}
             captionStyle={captionStyle}
             setCaptionStyle={setCaptionStyle}
             showSceneCaptions={showSceneCaptions}
             setShowSceneCaptions={setShowSceneCaptions}
+            pinnedTop={pinnedTop}
+            setPinnedTop={setPinnedTop}
           />
           <div className="sticky bottom-0 bg-white border-t border-gray-100 p-4">
             <button
@@ -2599,38 +3029,24 @@ function App() {
       {/* Main Content */}
       <main className="flex-1 flex flex-col relative min-w-0 min-h-0 overflow-hidden">
         {/* Content Area — 자동화 흐름 전 단계 공통: 넓게 stretch */}
-        <div className={`flex-1 pt-2 flex flex-col min-h-0 min-w-0 overflow-hidden ${activeMenu === 'Editor' || (activeMenu === 'Home' && homeHub === 'auto') ? 'pl-0 pr-2 md:pr-3 pb-1 items-stretch' : 'px-4 md:px-8 pb-6 items-center'}`}>
-          <div className={`w-full flex-1 flex flex-col min-h-0 min-w-0 ${(activeMenu === 'Editor' || (activeMenu === 'Home' && homeHub === 'auto')) ? 'max-w-none' : 'max-w-7xl'}`}>
+        <div className={`flex-1 pt-2 flex flex-col min-h-0 min-w-0 overflow-hidden ${activeMenu === 'Editor' || activeMenu === 'Home' ? 'pl-0 pr-2 md:pr-3 pb-1 items-stretch' : 'px-4 md:px-8 pb-6 items-center'}`}>
+          <div className={`w-full flex-1 flex flex-col min-h-0 min-w-0 ${(activeMenu === 'Editor' || activeMenu === 'Home') ? 'max-w-none' : 'max-w-7xl'}`}>
             {activeMenu === 'Home' ? (
-              homeHub === 'hubs' ? (
-              <HubHome
-                onSelect={(hub) => {
-                  if (hub === 'auto') setHomeHub('auto');
-                  else if (hub === 'marketing') setActiveMenu('Marketing');
-                  else setActiveMenu('Posting');
-                }}
-              />
-              ) : (
               <div className="flex-1 flex flex-col min-h-0 min-w-0">
-                {/* Stepper (Sticky) — 전 단계 공통 크롬: 허브 버튼 내장 + 컴팩트 */}
+                {/* Stepper (Sticky) — 전 단계 공통 크롬: 뒤로가기 + 컴팩트 */}
                 <div className="z-20 bg-white/95 backdrop-blur-md py-2 px-4 border border-gray-100 shadow-sm rounded-2xl shrink-0 mb-1">
                   <div className="max-w-none mx-auto flex items-center gap-3 relative">
                     <button
-                      onClick={() => setHomeHub('hubs')}
-                      title="허브로 돌아가기"
-                      className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-gray-200 bg-white text-gray-500 hover:border-gray-300 hover:text-gray-700 transition-all"
+                      onClick={handleStepBack}
+                      title={
+                        currentStep > 1
+                          ? `이전 단계로 (${currentStep - 1}. ${steps.find((s) => s.id === currentStep - 1)?.label ?? ''})`
+                          : '카테고리 선택으로'
+                      }
+                      className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-gray-200 bg-white text-gray-500 hover:border-indigo-300 hover:text-indigo-600 transition-all"
                     >
-                      ← 허브
+                      ← 이전
                     </button>
-                    {currentStep > 1 && (
-                      <button
-                        onClick={() => goToStep(currentStep - 1)}
-                        title={`이전 단계로 (${currentStep - 1}. ${steps.find((s) => s.id === currentStep - 1)?.label ?? ''})`}
-                        className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-gray-200 bg-white text-gray-500 hover:border-indigo-300 hover:text-indigo-600 transition-all"
-                      >
-                        ← 이전
-                      </button>
-                    )}
                     <div className="flex-1 flex justify-between items-center relative">
                     <div className="absolute top-4 left-0 right-0 h-0.5 bg-gray-200 z-0 mx-8 md:mx-16" />
                     {steps.map((step) => (
@@ -2744,6 +3160,22 @@ function App() {
                     setPhase={setStep1Phase}
                     onCategoryPick={(tplId) => fetchScriptOptions(tplId, false)}
                     scriptId={scriptId}
+                    shopState={shopState}
+                    setShopState={setShopState}
+                    onShopVariants={handleShopVariants}
+                    shopVariants={shopVariants}
+                    onShopPick={handleShopPick}
+                    onShopClose={() => setShopVariants(null)}
+                    travelState={travelState}
+                    setTravelState={setTravelState}
+                    onTravelVariants={handleTravelVariants}
+                    travelVariants={travelVariants}
+                    onTravelPick={handleTravelPick}
+                    onTravelClose={() => setTravelVariants(null)}
+                    setLoading={setLoading}
+                    error={error}
+                    setError={setError}
+                    mediaFit={mediaFit}
                   />
                 )}
 
@@ -2760,6 +3192,7 @@ function App() {
                     getTimelineRange={getTimelineRange}
                     setCurrentStep={setCurrentStep}
                     loading={loading}
+                    travelMode={!!travelVariants}
                   />
                 )}
 
@@ -2799,6 +3232,7 @@ function App() {
                 {/* Step 4: Visual Selection */}
                 {currentStep === 4 && content && (
                   <Step4Visual
+                    templateId={templateId}
                     content={content}
                     activeSceneIndex={activeSceneIndex}
                     setActiveSceneIndex={setActiveSceneIndex}
@@ -2832,6 +3266,8 @@ function App() {
                     extraMedia={extraMedia}
                     setExtraMedia={setExtraMedia}
                     onRefineApply={onRefineApply}
+                    travelPool={travelState.stayPool}
+                    mediaFit={mediaFit}
                   />
                 )}
                 {/* Step 5: Advanced Video Editor */}
@@ -2843,6 +3279,7 @@ function App() {
                     setContent={setContent}
                     loading={loading}
                     handleFinalRender={handleFinalRender}
+                    onCapCutExport={handleCapCutExport}
                     currentTime={currentTime}
                     videoDuration={videoDuration}
                     isPlaying={isPlaying}
@@ -2860,6 +3297,7 @@ function App() {
                     setShowSceneCaptions={setShowSceneCaptions}
                     captionStyle={captionStyle}
                     setCaptionStyle={setCaptionStyle}
+                    pinnedCaption={pinnedTop.enabled ? pinnedTop.text : null}
                     visualCandidates={visualCandidates}
                     setVisualCandidates={setVisualCandidates}
                     subtitleStyle={subtitleStyle}
@@ -2887,9 +3325,13 @@ function App() {
                     stickers={stickers}
                     setStickers={setStickers}
                     mediaFit={mediaFit}
+                    bgStyle={bgStyle}
+                    bgColor={bgColor}
+                    bandLayout={bandLayout}
                     sceneFits={sceneFits}
                     setSceneFits={setSceneFits}
                     mediaZoom={zoomPct}
+                squeezePct={squeezePct}
                     audioUrl={typeof audio?.url === 'string' ? assetUrl(audio.url) : undefined}
                   />
                 )}
@@ -2904,13 +3346,13 @@ function App() {
                   </div>
                 </div>
               </div>
-              )
             ) : activeMenu === 'Editor' ? (
               <VideoEditor 
                 content={content}
                 setContent={setContent}
                 loading={loading}
                 handleFinalRender={handleFinalRender}
+                onCapCutExport={handleCapCutExport}
                 handleNewProject={handleNewProject}
                 handleLoadProject={handleLoadProject}
                 currentTime={currentTime}
@@ -2930,6 +3372,7 @@ function App() {
                 setShowSceneCaptions={setShowSceneCaptions}
                 captionStyle={captionStyle}
                 setCaptionStyle={setCaptionStyle}
+                pinnedCaption={pinnedTop.enabled ? pinnedTop.text : null}
                 visualCandidates={visualCandidates}
                 setVisualCandidates={setVisualCandidates}
                 subtitleStyle={subtitleStyle}
@@ -2957,9 +3400,13 @@ function App() {
                 stickers={stickers}
                 setStickers={setStickers}
                 mediaFit={mediaFit}
+                bgStyle={bgStyle}
+                bgColor={bgColor}
+                bandLayout={bandLayout}
                 sceneFits={sceneFits}
                 setSceneFits={setSceneFits}
                 mediaZoom={zoomPct}
+                squeezePct={squeezePct}
                 audioUrl={typeof audio?.url === 'string' ? assetUrl(audio.url) : undefined}
                 showBackButton={false}
                 title="ADVANCED EDITOR"
@@ -2997,12 +3444,15 @@ function App() {
                 setPlanI2v={setPlanI2v}
               />
           ) : activeMenu === 'Marketing' ? (
-            <MarketingHub />
+            <MarketingHub
+              initialTool={activeMenu === 'Marketing' ? (activeSub as ToolId | null) : null}
+            />
           ) : activeMenu === 'Posting' ? (
             <PostingHub
               config={config}
               setConfig={setConfig}
               handleSaveConfig={handleSaveConfig}
+              focus={activeMenu === 'Posting' ? postingFocus : null}
             />
           ) : null}
         </div>

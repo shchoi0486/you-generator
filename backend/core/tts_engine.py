@@ -160,7 +160,7 @@ def adjust_audio_locally(input_path, output_path, rate_str="+0%", pitch_str="+0H
         ]
 
         print(f"DEBUG: [LOCAL ADJUST] Running FFmpeg: {' '.join(cmd)}")
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
         if result.returncode == 0:
             print(f"DEBUG: [LOCAL ADJUST] Success using FFmpeg! Saved to: {os.path.basename(output_path)}")
@@ -621,6 +621,28 @@ configure_ffmpeg()
 
 from pydub import AudioSegment
 
+# Edge 폴백용 성별 힌트. 'female' 을 먼저 본다. 'female-shaonv' 안에
+# 'male' 이 들어 있어서 예전엔 여성 선택이 남성 폴백으로 갔다 (실측 버그).
+# 태희(TaeHee)는 여성인데 남성 목록에 있어서 같이 고친다.
+_EDGE_FEMALE_HINTS = ['female', '여성', '소녀', 'girl', 'sunhi', 'jimin',
+                      'seohyeon', 'yujin', 'hyejin', 'jiyoon', 'seoyun',
+                      'taehee', 'tianmei', 'tianxian', 'yue', 'shaonv']
+_EDGE_MALE_HINTS = ['male-qn', '남성', 'injoon', 'bongjin', 'gookmin',
+                    'hyunsu', 'kiwoong', 'jinwoo', 'jingying', 'qingse']
+
+
+def edge_fallback_voice(voice: str) -> str:
+    """Edge 호출 실패 시 같은 성별의 기본 목소리를 돌려준다."""
+    v = (voice or "").lower()
+    if any(k in v for k in _EDGE_FEMALE_HINTS):
+        return "ko-KR-SunHiNeural"
+    if any(k in v for k in _EDGE_MALE_HINTS):
+        return "ko-KR-InJoonNeural"
+    if 'neural' in v:
+        return "ko-KR-InJoonNeural"
+    return "ko-KR-SunHiNeural"
+
+
 async def edge_tts_worker(text, voice, output_path, rate="+0%", pitch="+0Hz"):
     """Edge TTS를 이용한 무료 클라우드 TTS 생성"""
     try:
@@ -635,13 +657,7 @@ async def edge_tts_worker(text, voice, output_path, rate="+0%", pitch="+0Hz"):
         return True
     except Exception as e:
         print(f"Edge TTS error for {voice}: {str(e)}. Trying fallback.")
-        # 남성 보이스인 경우 남성 폴백으로 시도
-        male_keywords = ['male', '남성', 'injoon', 'bongjin', 'gookmin', 'hyunsu', 'kiwoong', 'jinwoo', 'taehee', 'hyunsu']
-        voice_lower = voice.lower()
-        if any(k in voice_lower for k in male_keywords) or ('neural' in voice_lower and not any(k in voice_lower for k in ['sunhi', 'jimin', 'seohyeon', 'yujin', 'hyejin', 'jiyoon', 'seoyun'])):
-            fallback_voice = "ko-KR-InJoonNeural"
-        else:
-            fallback_voice = "ko-KR-SunHiNeural"
+        fallback_voice = edge_fallback_voice(voice)
 
         if voice != fallback_voice:
             try:
@@ -655,7 +671,180 @@ async def edge_tts_worker(text, voice, output_path, rate="+0%", pitch="+0Hz"):
         return False
 
 
-async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=None, engine=None, rate="+0%", pitch="+0Hz", progress_callback=None, gap_duration=0.5, tts_provider=None, tts_tier="free"):
+async def gtts_worker(text, voice, output_path, config=None, rate="+0%", pitch="+0Hz"):
+    """gTTS(구글 번역 음성) 무료 최후 수단. 키 불필요, 속도/피치 미지원.
+
+    왜: Edge가 403으로 막힌 환경에서는 유료 키가 없어도 내레이션이
+    전멸한다. gTTS는 기계음이지만 '소리가 난다'는 보장이 최우선이다.
+    그래서 체인 1순위가 아니라 맨 끝에서만 쓴다.
+    rate/pitch는 여기서 안 건드린다. 호출자가 adjust_audio_locally로
+    후처리한다 (preview step 4와 같은 패턴).
+    """
+    try:
+        import gtts as _gtts
+    except ImportError:
+        print("gTTS not installed (pip install gtts). Skipping fallback.")
+        return False
+    try:
+        t = (text or "").strip()
+        if not t:
+            return False
+        _gtts.gTTS(text=t, lang="ko").save(output_path)
+        import os
+        ok = os.path.exists(output_path) and os.path.getsize(output_path) > 0
+        if ok:
+            print(f"DEBUG: gTTS success ({os.path.getsize(output_path)}B, 기계음)")
+        return ok
+    except Exception as e:
+        print(f"gTTS error: {type(e).__name__} {e}")
+        return False
+
+
+_SUPERTONIC_VOICES = ("M1", "M2", "M3", "M4", "M5",
+                      "F1", "F2", "F3", "F4", "F5")
+_SUPERTONIC_TTS = None
+
+
+def _supertonic_engine():
+    """로컬 Supertonic 엔진을 1개만 띄워 재사용한다 (초기 1초)."""
+    global _SUPERTONIC_TTS
+    if _SUPERTONIC_TTS is None:
+        from supertonic import TTS
+        _SUPERTONIC_TTS = TTS()
+    return _SUPERTONIC_TTS
+
+
+def _supertonic_voice(voice: str) -> str:
+    """앱 음성 이름 → Supertonic 목소리(M1~M5/F1~F5).
+
+    네이티브 이름이면 그대로, ko-KR-*Neural 이면 성별로 매핑한다.
+    기본은 F1 (앱 기본 목소리 선히가 여성이라 같은 쪽으로).
+    """
+    v = (voice or "").strip()
+    if v in _SUPERTONIC_VOICES:
+        return v
+    vl = v.lower()
+    if any(k in vl for k in _EDGE_MALE_HINTS) \
+            and not any(k in vl for k in _EDGE_FEMALE_HINTS):
+        return "M1"
+    return "F1"
+
+
+def _supertonic_speed(rate: str) -> float:
+    """'+15%' → 1.15. 파싱 안 되면 1.0."""
+    import re as _re
+    m = _re.match(r"\s*([+-]?\d+)\s*%", rate or "")
+    if not m:
+        return 1.0
+    try:
+        return min(2.0, max(0.5, 1.0 + int(m.group(1)) / 100.0))
+    except ValueError:
+        return 1.0
+
+
+async def supertonic_tts_worker(text, voice, output_path, config=None,
+                                rate="+0%", pitch="+0Hz"):
+    """Supertonic 3 (로컬·무료) TTS. 키·네트워크 불필요.
+
+    왜: Edge가 403으로 막히고 유료 키가 없을 때 쓸 유일한 고품질 경로다.
+    실측 2026-10-12: 4.2초 문장 1.8초 합성, 로컬 ONNX.
+    pitch는 미지원(무시). 출력 확장자에 맞춰 mp3/wav로 저장한다.
+    """
+    try:
+        tts = _supertonic_engine()
+    except ImportError:
+        print("supertonic not installed (pip install supertonic).")
+        return False
+    except Exception as e:
+        print(f"Supertonic init failed: {type(e).__name__} {e}")
+        return False
+    try:
+        t = (text or "").strip()
+        if not t:
+            return False
+        style = tts.get_voice_style(_supertonic_voice(voice))
+        wav, _dur = tts.synthesize(t, style, lang="ko",
+                                   speed=_supertonic_speed(rate))
+        import os
+        import tempfile
+        fd, tmp_wav = tempfile.mkstemp(prefix="ston_", suffix=".wav")
+        os.close(fd)
+        try:
+            tts.save_audio(wav, tmp_wav)
+            ext = (os.path.splitext(output_path)[1] or ".mp3").lower().lstrip(".")
+            if ext == "wav":
+                import shutil
+                shutil.move(tmp_wav, output_path)
+            else:
+                from pydub import AudioSegment
+                AudioSegment.from_wav(tmp_wav).export(
+                    output_path, format=ext if ext in ("mp3", "ogg", "flac") else "mp3")
+        finally:
+            if os.path.exists(tmp_wav):
+                os.remove(tmp_wav)
+        ok = os.path.exists(output_path) and os.path.getsize(output_path) > 1000
+        if ok:
+            print(f"DEBUG: Supertonic success ({os.path.getsize(output_path)}B)")
+        return ok
+    except Exception as e:
+        print(f"Supertonic error: {type(e).__name__} {e}")
+        return False
+
+
+def trim_edge_silence(segment, thresh_db=-50, min_silence_ms=120, cushion_ms=50,
+                      min_keep_ms=400):
+    """세그먼트 '앞/뒤' 무음만 자른다. 내부 호흡은 절대 건드리지 않는다.
+
+    왜: create_audio_and_srt 는 캡션마다 따로 합성해 이어붙인다.
+    Edge TTS 세그먼트实测 앞 0.23초 / 뒤 0.90초 패딩이 붙는다(2026-09 실측).
+    장면이 6개면 약 8초가 장면 경계에서 그냥 죽는다.
+
+    왜 내부는 안 자르는가: 마침표·쉼표 위치의 멈춤은 자연스러운 호흡이다.
+    자르면 기계가 급하게 읽는 느낌이 나고, '생성·직접 입력' 같은 ASMR 홀드
+    의도가 깨진다. 앞뒤만 잘라야 '장면 사이 공백'만 줄고 말의 리듬은 산다.
+
+    cushion_ms 만큼은 남긴다. 0으로 자르면 첫 음절이 잘려 clicks 가 난다.
+    """
+    try:
+        from pydub.silence import detect_nonsilent
+    except Exception:
+        return segment, 0, 0
+    if segment is None or len(segment) == 0:
+        return segment, 0, 0
+    try:
+        spans = detect_nonsilent(segment, min_silence_len=min_silence_ms,
+                                 silence_thresh=thresh_db)
+    except Exception:
+        return segment, 0, 0
+    if not spans:
+        return segment, 0, 0
+
+    head_ms = max(0, int(spans[0][0]))
+    tail_ms = max(0, int(len(segment) - spans[-1][1]))
+    # 패딩이 애매하면(거의 없으면) 건드리지 않는다 — 임계값 때문에 잘리면 더 나쁘다.
+    if head_ms < min_silence_ms and tail_ms < min_silence_ms:
+        return segment, 0, 0
+
+    # '패딩을 모두 자되 cushion 만큼은 남긴다'.
+    # min()을 쓰면 아무리 패딩이 길어도 cushion 만큼만 잘라버린다(실측 1.04초 중
+    # 0.10초만 제거). 그래서 max()로 '패딩 − cushion' 만큼을 잘라야 한다.
+    start = max(0, head_ms - cushion_ms)
+    end = len(segment) - max(0, tail_ms - cushion_ms)
+    if end - start < min_keep_ms:
+        return segment, 0, 0
+    trimmed = segment[start:end]
+    if len(trimmed) == 0 or len(trimmed) == len(segment):
+        return segment, 0, 0
+    return trimmed, start, len(segment) - end
+
+
+async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=None, engine=None,
+                         gap_duration=0.3, rate=None, pitch=None, voice_pitch=None,
+                         voice_styles=None, tts_provider=None, tts_tier=None,
+                         router=None, progress_callback=None,
+                         use_azure_tts=None, use_azure=False,
+                         use_openai_tts=None, use_qwen_tts=None,
+                         trim_edges=True):
     """전체 스크립트를 음성 파일로 만들고 SRT 자막 생성. gap_duration은 문장 간 무음 간격(초)
 
     tts_provider
@@ -708,6 +897,7 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
         voice_map = {'Narrator': voice_map} if isinstance(voice_map, str) else voice_map
 
     total_lines = len(script_data)
+    _saved_total = 0.0
     print(f"DEBUG: Starting TTS generation for {total_lines} lines")
     try:
         for idx, line_item in enumerate(script_data):
@@ -835,6 +1025,22 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                         print(f"DEBUG: Edge TTS Exception in create_audio_and_srt for index {idx}: {e}")
                         success = False
 
+                # 3.0c Supertonic 직접 생성 (로컬·무료). Edge 403 환경의 실질 대체재.
+                if not success and not router_mode and engine == 'supertonic':
+                    try:
+                        print(f"DEBUG: Supertonic Direct - Index: {idx}, Voice: {voice}")
+                        success = await supertonic_tts_worker(
+                            text_to_speak, voice, temp_segment_path, None,
+                            rate=current_rate, pitch=current_pitch)
+                        if success and os.path.exists(temp_segment_path) and os.path.getsize(temp_segment_path) > 0:
+                            shutil.copy(temp_segment_path, cache_path)
+                        else:
+                            print(f"DEBUG: Supertonic failed for index {idx}")
+                            success = False
+                    except Exception as e:
+                        print(f"DEBUG: Supertonic Exception for index {idx}: {e}")
+                        success = False
+
                 # 3.1 유료 엔진용 베이스 버전 생성 (토큰 1회만 소모)
                 # 라우터 모드에서는 이미 처리했으므로 건너뛴다(중복 과금 방지).
                 if not success and not router_mode:
@@ -875,6 +1081,24 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                             except Exception as e:
                                 print(f"DEBUG: Fallback Edge TTS Base failed for index {idx}: {e}")
 
+                        # 3.1.8 Supertonic Base (로컬·무료). 속도 중립(+0%)으로 만들고
+                        # 아래 3.2에서 로컬 조절한다 (이중 적용 방지).
+                        if not base_success:
+                            try:
+                                base_success = await supertonic_tts_worker(
+                                    text_to_speak, voice, base_cache_path, None,
+                                    rate="+0%", pitch="+0Hz")
+                            except Exception as e:
+                                print(f"DEBUG: Supertonic Base failed for index {idx}: {e}")
+
+                        # 3.1.9 gTTS Base (최후 수단·기계음)
+                        if not base_success:
+                            try:
+                                base_success = await gtts_worker(
+                                    text_to_speak, voice, base_cache_path, None)
+                            except Exception as e:
+                                print(f"DEBUG: gTTS Base failed for index {idx}: {e}")
+
                         # 3.2 베이스 생성 성공했으면 로컬 조절
                         if base_success and os.path.exists(base_cache_path):
                             success = adjust_audio_locally(base_cache_path, temp_segment_path, current_rate, current_pitch)
@@ -895,10 +1119,25 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                     if os.path.exists(temp_wav_path):
                         with open(temp_wav_path, 'rb') as _wf:
                             segment = AudioSegment.from_wav(_wf)
+
+                        # 앞/뒤 패딩 제거(내부 호흡은 유지). 2026-09 실측:
+                        # Edge TTS 세그먼트당 앞 0.23초 + 뒤 0.90초가 죽은 공백이었다.
+                        # duration_sec 를 '잘린 뒤' 길이로 다시 잡아야 SRT 싱크가
+                        # 어긋나지 않는다(원본 mp3 기준으로 재면 자막이 늦어진다).
+                        if trim_edges:
+                            segment, cut_head, cut_tail = trim_edge_silence(segment)
+                            if cut_head or cut_tail:
+                                _saved = (cut_head + cut_tail) / 1000.0
+                                _saved_total += _saved
+                                print(f"DEBUG: [TTS EdgeTrim] idx={idx} "
+                                      f"앞 {cut_head}ms / 뒤 {cut_tail}ms 제거 "
+                                      f"(-{_saved:.2f}s, 누적 -{_saved_total:.2f}s)")
+
                         combined_audio += segment
 
-                        # 길이는 ffmpeg -i 로 정확하게 측정 (pydub duration_seconds도 가능하지만 안전하게)
-                        duration_sec = get_audio_duration(temp_segment_path)
+                        # 길이는 '실제로 붙인 조각' 기준으로 잰다. 파일을 다시 열면
+                        # mp3 인코딩 오차(±20ms)가 누적되어 자막이 미끄러진다.
+                        duration_sec = len(segment) / 1000.0
                         segment_duration = timedelta(seconds=duration_sec)
 
                         os.remove(temp_wav_path)
@@ -940,6 +1179,9 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                 os.remove(temp_segment_path)
 
         print(f"DEBUG: TTS segments generation finished. Total duration: {current_time_offset.total_seconds()}s")
+        if _saved_total:
+            print(f"DEBUG: [TTS EdgeTrim] 총 {_saved_total:.2f}초가 앞뒤 패딩이라 제거됨 "
+                  f"(내부 호흡·gap_duration 은 유지)")
         with open(final_audio_path, 'wb') as _out:
             combined_audio.export(_out, format="mp3")
         print(f"DEBUG: Exported final audio to {final_audio_path}. Size: {os.path.getsize(final_audio_path)}")

@@ -1,9 +1,11 @@
-from fastapi import FastAPI, HTTPException, Request, Body, UploadFile, File, Form
+﻿from fastapi import FastAPI, HTTPException, Request, Body, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from core.progress_tracker import progress_tracker
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List, Union, Tuple, Any
+import mimetypes
 import os
 import re
 import time
@@ -18,6 +20,17 @@ from core.video_editor import assemble_final_video
 from core.config_utils import load_config, get_asset_dir, get_export_dir
 
 from fastapi.staticfiles import StaticFiles
+
+# Windows mimetypes에 없는 최신 포맷 등록. 없으면 StaticFiles가
+# application/octet-stream으로 내려서 프론트의 image 판별이 실패한다
+# (실측: 여기어때 webp → "사진을 내려받지 못했습니다").
+for _ext, _mt in ((".webp", "image/webp"), (".avif", "image/avif"),
+                  (".heic", "image/heic"), (".mov", "video/quicktime")):
+    try:
+        if not mimetypes.guess_type("x" + _ext)[0]:
+            mimetypes.add_type(_mt, _ext)
+    except Exception:
+        pass
 
 # 프로바이더 가격/키 API (BYOK). providers.yaml 이 단일 출처.
 try:
@@ -204,6 +217,130 @@ class VisualCandidateRequest(BaseModel):
     refresh: Optional[bool] = False  # true면 캐시 무시하고 새로 수집 ("다시 생성"용)
 
 
+class FootageCookieRequest(BaseModel):
+    browser: str = "firefox"
+    cookie: str = ""
+
+
+class FootageResolveRequest(BaseModel):
+    source: str = "xiaohongshu"
+    url: str
+    browser: str = "firefox"
+    cookie: str = ""
+
+
+class FootageDownloadRequest(BaseModel):
+    candidate: dict
+    browser: str = "firefox"
+    cookie: str = ""
+    max_height: int = 1080
+    watermark_preset: Optional[str] = "none"
+    watermark_override: Optional[dict] = None
+
+
+class FootageCleanRequest(BaseModel):
+    path: str
+    preset: Optional[str] = "none"
+    override: Optional[dict] = None
+
+
+class ShopVariantsRequest(BaseModel):
+    product: str = ""
+    selling_points: str = ""
+    target: str = ""
+    duration: int = 30
+    preset_id: str = "auto"
+    hook_id: str = ""
+    tone_id: str = ""
+    structure_id: str = ""
+    cta_id: str = ""
+    reference_reports: Optional[List[dict]] = None
+    product_images: Optional[List[str]] = None
+    extra_instructions: str = ""
+    variant_count: int = 3
+    # AI 가 상품 이미지에서 읽어낸 제품 정보 (가격은 받지 않는다)
+    product_detail: Optional[dict] = None
+
+
+class ShopPresetRequest(BaseModel):
+    name: str
+    axes: dict = {}
+    extra_instructions: str = ""
+
+
+class ShopProductFetchRequest(BaseModel):
+    url: str
+    ai: bool = True  # 대표 이미지를 AI 로 읽어 제품명·강점까지 뽑는다
+
+
+class TravelVariantsRequest(BaseModel):
+    # identify_stay_from_images() 결과. 비면 템플릿 변수만으로 만든다.
+    analysis: Optional[dict] = None
+    duration: int = 30
+    template_id: str = "emotion"
+    preset_id: str = "auto"
+    hook_id: str = ""
+    tone_id: str = ""
+    structure_id: str = ""
+    cta_id: str = ""
+    reference_reports: Optional[List[dict]] = None
+    image_count: int = 3
+    # 분석에 실제 쓴 사진들의 업로드 순서 번호(0부터). 분석은 체크된 사진만
+    # 하지만 대본 image_index는 업로드 순서 기준이라, 부분 분석이면 어긋난다.
+    # 이걸 넘기면 프롬프트에서 shots[k]↔업로드 번호 대응표를 만들어 맞춘다.
+    analyzed_indices: Optional[List[int]] = None
+    extra_instructions: str = ""
+    variant_count: int = 3
+    # 프론트에서 고친 템플릿 본문. 비면 저장된 본문을 쓴다.
+    template_body_override: str = ""
+
+
+class TravelTemplateRequest(BaseModel):
+    template_id: str
+    name: str = ""
+    body: str = ""
+
+
+class TravelTemplateFromRefRequest(BaseModel):
+    report: dict = {}
+    duration: int = 30  # 추출 템플릿의 목표 길이(초). 시간분배 기준.
+
+
+class TravelClipsRequest(BaseModel):
+    image_paths: List[str] = []
+    seconds_each: float = 5.0
+    # True일 때만 유료 I2V. 프론트는 반드시 과금 확인을 먼저 받는다.
+    use_ai: bool = False
+    provider_id: str = ""
+    prompt: str = ""
+    # 무료 Ken Burns용. effects 지정이면 그대로, 없으면 seed 기준 랜덤.
+    seed: Optional[int] = None
+    effects: List[str] = []
+    # 사진별 i2v 프롬프트(영어). build_motion_prompts 결과의 en. 순서 1:1.
+    motion_prompts: List[str] = []
+    # 사진별 클립 길이(초). 없으면 seconds_each. 장면 길이에 맞추면
+    # 렌더가 클립을 이어붙여 반복하지 않는다 (줌 리셋·자막 어긋남 방지).
+    durations: List[float] = []
+    # 제작설정 mediaFit 그대로: fit(원본 유지) / fill(너비 채우기) / crop(꽉 채우기).
+    # 응답에 에코된다. 단, 무료 클립은 항상 사진 원본 비율 그대로 만들고
+    # 맞춤은 타임라인 렌더에서 비파괴로 적용한다 (구워버리면 테두리 복구 불가).
+    fit_mode: str = "fit"
+    # 사진별 cover 크롭 중심 (무료 클립은 크롭을 굽지 않으므로 미사용, 호환용).
+    anchors: List[float] = []
+
+
+class TravelMotionPromptsRequest(BaseModel):
+    image_paths: List[str] = []
+    analysis: Optional[dict] = None
+    hint: str = ""
+    provider_id: str = ""
+
+
+class TravelFetchUrlRequest(BaseModel):
+    url: str
+    max_images: int = 30  # 선택 UI용. 1~40장. 슬롯(10장)은 프론트가 고른다.
+
+
 class SubtitleStyle(BaseModel):
     # 하단 자막 초기값은 상단 자막(CAPTION_PRESETS '기본')과 맞춘다.
     preset: str = "default"
@@ -232,6 +369,12 @@ class CaptionStyle(BaseModel):
     color: str = "#FFD76A"
     bg_color: Optional[str] = "rgba(0,0,0,0.45)"
     y_offset: int = 7  # % position from top
+    # 아래 넷은 예전엔 모델에 없어서 프론트가 보내도 조용히 버려졌다.
+    # (모서리·등장动画이 렌더에 반영되지 않던 원인)
+    animation: Optional[str] = None
+    border_radius: Optional[str] = None  # square / round / pill
+    stroke_color: Optional[str] = None  # 글자 테두리 색 ('transparent'면 없음)
+    stroke_width: Optional[float] = None  # 글자 테두리 두께(미리보기 px)
 
 
 class RenderRequest(BaseModel):
@@ -254,6 +397,13 @@ class RenderRequest(BaseModel):
     bg_style: Optional[str] = "blur"  # blur / black / color
     bg_color: Optional[str] = None  # bg_style=color 일 때 단색
     fit_zoom: Optional[float] = 1.0  # 전역 확대 배율 (1.0~2.0)
+    squeeze: Optional[float] = 1.0  # 가로 압축 (0.85~1.0, 꽉 채우기에서 가로를 더 보여줌)
+    band_layout: Optional[dict] = None  # 상/하단 밴드: {enabled, top_pct, bottom_pct,
+    #   top_color, bottom_color, radius, divider, media_fit}
+    scene_layouts: Optional[dict] = None  # 편집창 드래그 프레이밍: {sceneIdx:{scale,x,y}}
+    # 제휴 고지 문구. 쇼핑 쇼츠는 이 값을 주면 끄기 불가 스티커로 강제 오버레이된다.
+    disclosure: Optional[str] = None
+    disclosure_seconds: Optional[float] = None  # None이면 영상 전체 구간
 
 
 class TTSPreviewRequest(BaseModel):
@@ -389,19 +539,56 @@ async def tts_preview(request: TTSPreviewRequest):
         if not success and engine == 'typecast':
             from core.tts_engine import typecast_tts_worker
             success = await typecast_tts_worker(request.text, request.voice, base_filepath, config)
+        if not success and engine == 'supertonic':
+            from core.tts_engine import supertonic_tts_worker
+            success = await supertonic_tts_worker(request.text, request.voice, base_filepath, config,
+                                                  rate=current_rate, pitch=current_pitch)
 
         # 3.5 폴백: Edge TTS로 베이스 생성 (성별 인식 폴백 포함)
         if not success:
             try:
                 from core.tts_engine import edge_tts_worker
+                # 다른 엔진(MiniMax 등)의 음성 ID를 Edge에 그대로 넘기면
+                # Invalid voice가 된다 (실측: female-shaonv → Edge 호출).
+                # Edge 규격(ko-KR-...Neural)이 아니면 기본 목소리로.
+                import re as _re2
+                fb_voice = request.voice or ""
+                if not _re2.match(r"^[a-z]{2}-[A-Z]{2}-.+Neural$", fb_voice):
+                    print(f"DEBUG: Preview fallback voice map: {fb_voice} → ko-KR-SunHiNeural")
+                    fb_voice = "ko-KR-SunHiNeural"
                 # 폴백 시에도 현재 요청된 속도/피치 적용
-                success = await edge_tts_worker(request.text, request.voice, base_filepath, rate=current_rate, pitch=current_pitch)
+                success = await edge_tts_worker(request.text, fb_voice, base_filepath, rate=current_rate, pitch=current_pitch)
                 if success:
                     # 폴백으로 생성된 파일이 베이스가 됨 (이미 속도/피치 반영됨)
                     import shutil
                     shutil.copy(base_filepath, filepath)
             except Exception as e:
                 print(f"Fallback Edge TTS failed: {str(e)}")
+
+        # 3.6 폴백: Supertonic (로컬·무료·고품질). Edge 403 환경의 실질 대체재.
+        # gTTS(기계음)보다 먼저 시도한다.
+        if not success:
+            try:
+                from core.tts_engine import supertonic_tts_worker
+                success = await supertonic_tts_worker(request.text, request.voice,
+                                                      base_filepath, None,
+                                                      rate=current_rate, pitch=current_pitch)
+                if success:
+                    print("DEBUG: Preview Supertonic fallback success")
+            except Exception as e:
+                print(f"Supertonic fallback failed: {str(e)}")
+
+        # 3.7 최후 수단: gTTS (무료·키 불필요). Edge가 403으로 막힌 환경 대비.
+        # 아래 step 4가 속도/피치를 로컬로 맞춰주므로 여기선 베이스만 만든다.
+        if not success:
+            try:
+                from core.tts_engine import gtts_worker
+                success = await gtts_worker(request.text, request.voice,
+                                            base_filepath, None)
+                if success:
+                    print("DEBUG: Preview gTTS fallback success (기계음)")
+            except Exception as e:
+                print(f"gTTS fallback failed: {str(e)}")
 
         # 4. 베이스가 방금 생성되었다면, 요청한 속도/피치로 로컬 조절 수행
         if success and os.path.exists(base_filepath):
@@ -420,10 +607,12 @@ async def tts_preview(request: TTSPreviewRequest):
                     "status": "success"
                 }
 
-        return {
-            "audio_url": f"/assets/previews/{filename}",
-            "status": "success"
-        }
+        # 전부 실패했는데 success를 돌려주면 프론트가 빈 파일을 재생하려다
+        # 416이 난다 (실측). 정직하게 에러를 낸다.
+        raise HTTPException(
+            status_code=502,
+            detail="모든 TTS 엔진이 실패했습니다. Edge 403 차단 중이거나 키가 없습니다. "
+                   "설정에서 TTS 키를 등록하거나 잠시 후 다시 시도하세요.")
     except Exception as e:
         print(f"ERROR in tts_preview: {str(e)}")
         traceback.print_exc()
@@ -846,6 +1035,452 @@ async def get_stock_videos(keyword: str, count: int = 4, refresh: bool = False):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/shorts/shop-variants")
+async def shorts_shop_variants(request: ShopVariantsRequest):
+    """쇼핑 대본 3안 생성 (1회 LLM 호출). 고지 문구·제품 정보·레퍼런스 반영."""
+    from core.shorts_lab import create_shop_variants
+    try:
+        return await run_in_threadpool(
+            create_shop_variants,
+            request.product, request.selling_points, request.target,
+            request.duration, request.preset_id, request.hook_id, request.tone_id,
+            request.structure_id, request.cta_id, request.reference_reports,
+            request.product_images, request.extra_instructions, request.variant_count,
+            request.product_detail,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Shop Variants Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/shop/product-fetch")
+async def shop_product_fetch(request: ShopProductFetchRequest):
+    """상품 URL → 제품 정보 추출.
+
+    기본은 셀렉터 파싱(무료, 즉시)이고, ai=True 면 페이지 대표 이미지를
+    AI 비전으로 읽어 제품명·강점·푸티지 묘사까지 만들어 준다(LLM 1회 호출).
+    """
+    from core.product_parser import fetch_product, ProductFetchError, download_first_images
+    try:
+        info = await run_in_threadpool(fetch_product, request.url)
+        data = info.to_dict()
+        if request.ai:
+            from core.shorts_lab import identify_product_from_images
+            try:
+                blobs = await run_in_threadpool(
+                    download_first_images, info.images, 3)
+                detail = await run_in_threadpool(
+                    identify_product_from_images, blobs,
+                    f"{info.name} {info.description}", info.url)
+                data["ai"] = detail
+                if detail.get("product_name"):
+                    data["name"] = detail["product_name"]
+            except Exception as ai_exc:
+                # AI 인식이 실패해도 파싱 결과로는 충분하다
+                data["ai_error"] = str(ai_exc)[:200]
+        return data
+    except ProductFetchError as e:
+        raise HTTPException(status_code=422, detail=e.message)
+    except Exception as e:
+        print(f"[Product Fetch Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/shorts/shop-presets")
+async def shop_presets_list():
+    """저장된 쇼핑 프리셋 목록."""
+    from core.shop_presets import list_presets
+    return {"presets": list_presets()}
+
+
+@app.post("/shorts/shop-presets")
+async def shop_presets_save(request: ShopPresetRequest):
+    """쇼핑 프리셋 저장 (이름 + 4축 + 추가 지시)."""
+    from core.shop_presets import save_preset
+    try:
+        return save_preset(request.name, request.axes, request.extra_instructions)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Shop Preset Save Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/shorts/shop-presets/{preset_id}")
+async def shop_presets_delete(preset_id: str):
+    """쇼핑 프리셋 삭제."""
+    from core.shop_presets import delete_preset
+    if not delete_preset(preset_id):
+        raise HTTPException(status_code=404, detail="프리셋을 찾을 수 없습니다.")
+    return {"ok": True}
+
+
+@app.get("/shorts/shop-options")
+async def shorts_shop_options():
+    """쇼핑 쇼츠 프리셋/축 목록 + 필수 고지 문구."""
+    from core.shop_prompts import list_shop_options
+    return list_shop_options()
+
+
+@app.get("/shorts/travel-options")
+async def shorts_travel_options():
+    """여행 쇼츠 템플릿 4종/축 목록 + 사용 가능 변수."""
+    from core.travel_prompts import list_travel_options
+    return list_travel_options()
+
+
+@app.post("/travel/analyze-images")
+async def travel_analyze_images(files: List[UploadFile] = File(...),
+                                hint: str = Form("")):
+    """숙소 사진 여러 장 → AI 분석 (LLM 1회 호출).
+
+    사진은 최대 5장, 장당 20MB까지. 힌트(예: "강릉 오션뷰 펜션")가 있으면
+    분석 정확도가 올라간다.
+    """
+    from core.travel_lab import identify_stay_from_images
+    try:
+        incoming = files or []
+        print(f"[Travel Analyze] 파일 {len(incoming)}개 수신: "
+              f"{[(f.filename, f.content_type) for f in incoming]}")
+        blobs = []
+        for f in incoming[:10]:
+            data = await f.read()
+            if not data:
+                continue
+            if len(data) > 20 * 1024 * 1024:
+                raise HTTPException(status_code=400,
+                                    detail=f"{f.filename}: 20MB를 초과합니다.")
+            blobs.append(data)
+        if not blobs:
+            raise HTTPException(status_code=400, detail="분석할 이미지가 없습니다.")
+        return await run_in_threadpool(
+            identify_stay_from_images, blobs, hint or "")
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Analyze Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/shorts/travel-variants")
+async def shorts_travel_variants(request: TravelVariantsRequest):
+    """여행 대본 3안 생성 (LLM 1회 호출). 분석 결과 + 템플릿 + 레퍼런스 반영."""
+    from core.travel_lab import create_travel_variants
+    try:
+        return await run_in_threadpool(
+            create_travel_variants,
+            request.analysis, request.duration, request.template_id,
+            request.preset_id, request.hook_id, request.tone_id,
+            request.structure_id, request.cta_id, request.reference_reports,
+            request.image_count, request.extra_instructions,
+            request.variant_count, request.template_body_override,
+            request.analyzed_indices or None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Variants Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/shorts/travel-templates")
+async def travel_templates_list():
+    """저장된 여행 템플릿 본문 목록 (사용자 수정분)."""
+    from core.travel_prompts import list_custom_templates
+    return {"templates": list_custom_templates()}
+
+
+@app.post("/shorts/travel-templates")
+async def travel_templates_save(request: TravelTemplateRequest):
+    """여행 템플릿 본문 저장 (프롬프트 직접 수정)."""
+    from core.travel_prompts import save_custom_template
+    try:
+        return save_custom_template(request.template_id, request.name,
+                                    request.body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Template Save Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/shorts/travel-templates/{template_id}")
+async def travel_templates_delete(template_id: str):
+    """여행 템플릿 수정분 삭제 (기본으로 복원)."""
+    from core.travel_prompts import delete_custom_template
+    if not delete_custom_template(template_id):
+        raise HTTPException(status_code=404, detail="저장된 템플릿이 없습니다.")
+    return {"ok": True}
+
+
+@app.post("/shorts/travel-template-from-reference")
+async def travel_template_from_reference(request: TravelTemplateFromRefRequest):
+    """참고영상 분석 리포트 1개 → 재사용 템플릿 + 원본 + 시간분배 (LLM 1회 호출)."""
+    from core.travel_lab import extract_template_from_reference
+    try:
+        return await run_in_threadpool(
+            extract_template_from_reference, request.report, request.duration)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Template Extract Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/travel/fetch-url")
+async def travel_fetch_url(request: TravelFetchUrlRequest):
+    """숙소 URL → 사진+숙소 정보.
+
+    여기어때·쿠팡트립·네이버호텔만 지원. 사진은 서버에 내려받아
+    /assets URL로 돌려줘서 프론트가 File처럼 바로 쓴다.
+    AI 호출 없음 — 분석은 기존 '사진 분석하기' 버튼이 담당한다.
+    막히면 422 + 사유 (프론트는 직접 올리기로 폴백).
+    """
+    from core.stay_parser import fetch_stay, StayFetchError, _download_one
+    try:
+        info = await run_in_threadpool(fetch_stay, request.url)
+        data = info.to_dict()
+        limit = max(1, min(int(request.max_images or 30), 40))
+        # 낱개 다운로드 + 스레드풀 (순서 보장). url·alt·blob 대응이 핵심이라
+        # 일괄 헬퍼를 쓰지 않는다.
+        import concurrent.futures as _cf
+        candidates = info.images[:limit + 20]
+
+        def _one(im):
+            return (im, _download_one(im.url))
+
+        saved = []
+        failed = 0
+        deduped = 0
+        pairs = []
+        with _cf.ThreadPoolExecutor(max_workers=6) as _ex:
+            for im, blob in _ex.map(_one, candidates):
+                if not blob:
+                    failed += 1
+                    continue
+                pairs.append((im, blob))
+        # URL이 달라도 같은 사진(CDN 변형)은 한 장만. 순서 유지.
+        from core.stay_parser import dedupe_blobs
+        filtered, deduped = dedupe_blobs(pairs)
+        saved = filtered[:limit]
+        saved_files = []
+        if saved:
+            import time as _t
+            updir = os.path.join(get_asset_dir(), "travel_fetch")
+            os.makedirs(updir, exist_ok=True)
+            tag = int(_t.time())
+            for j, (im, b, md5) in enumerate(saved):
+                # webp/png/jpeg 판정 (Content-Type은 downloader가 검증済)
+                ext = ".jpg"
+                if b[:8].startswith(b"\x89PNG"):
+                    ext = ".png"
+                elif b[:4] == b"RIFF":
+                    ext = ".webp"
+                fname = f"stay_{tag}_{md5[:8]}_{j}{ext}"
+                with open(os.path.join(updir, fname), "wb") as f:
+                    f.write(b)
+                saved_files.append({"url": f"/assets/travel_fetch/{fname}",
+                                    "alt": im.alt or ""})
+        data["images"] = saved_files
+        data["image_count"] = len(saved_files)
+        data["failed_count"] = failed
+        data["deduped_count"] = deduped
+        # 크롤 즉시 분석 (LLM 없이 폼 채움. AI 분석 버튼으로 정교화)
+        try:
+            from core.travel_lab import compose_analysis_from_stay
+            data["analysis"] = compose_analysis_from_stay(info)
+        except Exception as ae:
+            print(f"[Travel Analysis Compose] {ae}")
+            data["analysis"] = None
+        return data
+    except StayFetchError as e:
+        raise HTTPException(status_code=422, detail=e.message)
+    except Exception as e:
+        print(f"[Travel Fetch Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/travel/build-clips")
+async def travel_build_clips(request: TravelClipsRequest):
+    """사진 여러 장 → 짧은 클립 여러 개.
+
+    기본은 무료 Ken Burns(0원). use_ai=True일 때만 유료 I2V를 쓰므로
+    프론트는 이 경우 반드시 사용자에게 과금 확인을 먼저 받아야 한다.
+    """
+    from core.travel_lab import build_travel_clips
+    try:
+        return await run_in_threadpool(
+            build_travel_clips,
+            request.image_paths, request.seconds_each,
+            request.use_ai, request.provider_id, request.prompt,
+            "", request.seed, request.effects or None,
+            request.durations or None,
+            request.motion_prompts or None,
+            request.fit_mode or "fit",
+            request.anchors or None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Clips Error] {e}")
+        import traceback as _tb
+        _tb.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/travel/motion-prompts")
+async def travel_motion_prompts(request: TravelMotionPromptsRequest):
+    """최종 선택 사진 → 사진별 i2v 프롬프트 (비전 1회, 클립 생성 직전용).
+
+    LLM은 장면·카메라·움직임을 분류만 하고 문장은 코드가 조립한다.
+    비전이 실패하면 분석(analysis)의 shots 로, 그것도 없으면 카메라만
+    순환 배정한다(0원). 실제 영상 생성은 하지 않는다(과금 없음).
+    """
+    from core.travel_lab import build_motion_prompts
+    try:
+        return await run_in_threadpool(
+            build_motion_prompts,
+            request.image_paths,
+            analysis=request.analysis, hint=request.hint,
+            provider_id=request.provider_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Motion Prompts Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/travel/kb-effects")
+async def travel_kb_effects():
+    """무료 Ken Burns 9종 id+한글라벨 (장면별 고치기 드롭다운용)."""
+    from core.video_editor import _KENBURNS_EFFECTS, KENBURNS_LABELS
+    return {"effects": [
+        {"id": e, "label": KENBURNS_LABELS.get(e, e)}
+        for e in _KENBURNS_EFFECTS
+    ]}
+
+
+@app.get("/footage/sources")
+async def footage_sources():
+    """푸티지 소스 목록 + 워터마크 제거 프리셋 + 쿠키 상태."""
+    from core.footage_sources import list_sources, BROWSER_CHOICES, cookie_status
+    from core.footage_cleanup import list_presets
+    return {
+        "sources": list_sources(),
+        "watermark_presets": list_presets(),
+        "browser_choices": BROWSER_CHOICES,
+        "cookie": cookie_status(),
+    }
+
+
+@app.post("/footage/cookie-check")
+async def footage_cookie_check(request: FootageCookieRequest):
+    """브라우저 쿠키가 실제로 읽히는지 확인 (파일이 없는지까지 점검)."""
+    from core.footage_sources import cookie_status
+    return cookie_status(request.browser, request.cookie)
+
+
+@app.get("/footage/search")
+async def footage_search(
+    source: str = "youtube",
+    keyword: str = "",
+    count: int = 5,
+    browser: str = "firefox",
+    cookie: str = "",
+    refresh: bool = False,
+):
+    """키워드로 푸티지 후보 검색 (youtube/bilibili/pexels)."""
+    from core.footage_sources import search_footage, CookieUnavailable
+    try:
+        items = await run_in_threadpool(
+            search_footage, source, keyword, count, browser, cookie, True, refresh,
+        )
+        return {"videos": [c.to_dict() for c in items]}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except CookieUnavailable as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except Exception as e:
+        print(f"[Footage Search Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/footage/resolve")
+async def footage_resolve(request: FootageResolveRequest):
+    """링크 직접 입력 소스(샤오홍수/더우인)의 메타데이터 조회."""
+    from core.footage_sources import resolve_link, CookieUnavailable
+    try:
+        cand = await run_in_threadpool(
+            resolve_link, request.source, request.url, request.browser, request.cookie,
+        )
+        return cand.to_dict()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except CookieUnavailable as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except Exception as e:
+        print(f"[Footage Resolve Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/footage/download")
+async def footage_download(request: FootageDownloadRequest):
+    """푸티지를 내려받고 워터마크 가공까지 한 번에 수행한다."""
+    from core.footage_sources import (FootageCandidate, download_footage,
+                                      CookieUnavailable)
+    from core.footage_cleanup import plan_from_preset, apply_plan
+    cand = FootageCandidate(**{k: v for k, v in request.candidate.items()
+                              if k in FootageCandidate.__dataclass_fields__})
+    try:
+        raw = await run_in_threadpool(
+            download_footage, cand, None, request.browser, request.cookie, request.max_height,
+        )
+        plan = plan_from_preset(
+            request.watermark_preset or "none",
+            **{k: v for k, v in (request.watermark_override or {}).items() if v is not None},
+        )
+        cleaned = raw
+        if plan.mode != "none":
+            cleaned = await run_in_threadpool(apply_plan, raw, plan)
+        return {
+            "path": cleaned,
+            "raw_path": raw,
+            "watermark": plan.to_dict(),
+            "size_mb": round(os.path.getsize(cleaned) / 1024 / 1024, 2),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except CookieUnavailable as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except Exception as e:
+        print(f"[Footage Download Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/footage/clean")
+async def footage_clean(request: FootageCleanRequest):
+    """이미 내려온 파일에 워터마크 가공만 적용 (프리셋 지정 또는 수동 좌표)."""
+    from core.footage_cleanup import plan_from_preset, apply_plan, analyze_watermark_regions
+    try:
+        plan = plan_from_preset(
+            request.preset or "none",
+            **{k: v for k, v in (request.override or {}).items() if v is not None},
+        )
+        out = await run_in_threadpool(apply_plan, request.path, plan)
+        return {"path": out, "watermark": plan.to_dict(),
+                "source_info": analyze_watermark_regions(request.path)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Footage Clean Error] {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/scrape")
 async def scrape(request: NewsRequest):
     global cancel_requested
@@ -1032,6 +1667,32 @@ async def get_visual_candidates(request: VisualCandidateRequest):
 async def render_video(request: RenderRequest):
     global cancel_requested
     cancel_requested = False
+
+    # ── 제휴 고지 강제 오버레이 ──────────────────────────────
+    # 쇼핑 쇼츠는 수익 영상이므로 고지를 빼먹을 수 없다.
+    # 스티커 파이프라인을 재사용하되, 사용자가 stickers 로 못 지우게 먼저 뒤에 덧붙인다.
+    _stickers = list(request.stickers or [])
+    _disc = (request.disclosure or "").strip()
+    if _disc:
+        _dur = request.disclosure_seconds
+        if not _dur or _dur <= 0:
+            try:
+                from core.video_editor import get_audio_duration
+                _dur = float(get_audio_duration(request.audio_path))
+            except Exception:
+                _dur = 0.0
+        _end = float(_dur) if _dur and _dur > 0 else 1e9
+        _stickers.append({
+            "text": _disc,
+            "start": 0.0,
+            "end": _end,
+            "y_pct": 92,          # 최하단 (자막과 겹치지 않게)
+            "size": 9,
+            "color": "#FFFFFF",
+            "animation": "none",
+        })
+        print(f"[Render] 제휴 고지 오버레이 적용 (끝 {min(_end, 1e9)}초)")
+
     try:
         # [수정] 대본 데이터와 자막 데이터의 동기화 보장 로직 추가
         # 프론트엔드에서 보낸 edited_srt가 있다면 그것을 우선 사용
@@ -1076,12 +1737,15 @@ async def render_video(request: RenderRequest):
                         transition=request.transition,
                         video_filter=request.video_filter or "none",
                         scene_filters=request.scene_filters,
-                        stickers=request.stickers,
+                        stickers=_stickers,
                         media_fit=request.media_fit or "fit",
                         scene_fits=request.scene_fits,
                         bg_style=request.bg_style or "blur",
                         bg_color=request.bg_color,
                         fit_zoom=request.fit_zoom or 1.0,
+                        squeeze=request.squeeze or 1.0,
+                        band_layout=request.band_layout,
+                        scene_layouts=request.scene_layouts,
                         progress_callback=progress_cb,
                         cancel_check=cancel_check
                     )
@@ -1113,6 +1777,37 @@ class I2VRequest(BaseModel):
     seconds: int = 5
     aspect_ratio: Optional[str] = None
     output_name: Optional[str] = None
+
+
+class CapCutSceneClip(BaseModel):
+    clips: List[str] = []  # 장면에 쓰는 클립 URL들 (순서대로)
+    trims: dict = {}       # {url: {in, out}} 초 단위
+    start: float = 0.0
+    end: float = 3.0
+
+
+class CapCutExportRequest(BaseModel):
+    project_name: str = "you-generator"
+    aspect: str = "9:16 (Shorts)"
+    fps: int = 30
+    scenes: List[CapCutSceneClip] = []
+    srt: List[dict] = []       # [{text, start, end}]
+    captions: List[dict] = []  # [{text, start, end}] 상단 밴드
+    subtitle_style: dict = {}
+    caption_style: dict = {}
+    # 렌더 조립과 같은 틀: 밴드/핏/배경/확대/압축/편집창 프레이밍.
+    # CapCut은 클립을 원본 크기로 놓으므로 이 값들로 미리 구워야 화면이 같다.
+    media_fit: str = "fit"
+    scene_fits: dict = {}
+    bg_style: str = "blur"
+    bg_color: str = "#000000"
+    fit_zoom: float = 1.0
+    squeeze: float = 1.0
+    band_layout: dict = {}
+    scene_layouts: dict = {}
+    audio_path: str = ""       # 내레이션 mp3 (서버 경로 또는 /assets URL)
+    bgm_path: str = ""
+    bgm_volume: float = 0.2
 
 
 @app.post("/video/i2v")
@@ -1153,6 +1848,47 @@ async def video_i2v(request: I2VRequest):
     except Exception as e:
         raise HTTPException(status_code=500,
                             detail=f"{type(e).__name__}: {str(e)[:200]}")
+
+
+@app.post("/export/capcut")
+async def export_capcut(request: CapCutExportRequest):
+    """타임라인 → CapCut 데스크톱 초안(draft_content.json).
+
+    영상(이미지는 Ken Burns로 클립화) + 내레이션 + BGM + 자막(SRT) +
+    상단 캡션을 CapCut 초안 폴더에 직접 만든다. CapCut을 열면 목록에 뜬다.
+    하나가 깨져도 전체를 막지 않고 warnings에 담는다.
+    """
+    from core.capcut_export import export_to_capcut
+    try:
+        def _run():
+            return export_to_capcut({
+                "project_name": request.project_name,
+                "aspect": request.aspect,
+                "fps": request.fps,
+                "scenes": [s.model_dump() for s in request.scenes],
+                "srt": request.srt,
+                "captions": request.captions,
+                "subtitle_style": request.subtitle_style,
+                "caption_style": request.caption_style,
+                "media_fit": request.media_fit,
+                "scene_fits": request.scene_fits,
+                "bg_style": request.bg_style,
+                "bg_color": request.bg_color,
+                "fit_zoom": request.fit_zoom,
+                "squeeze": request.squeeze,
+                "band_layout": request.band_layout,
+                "scene_layouts": request.scene_layouts,
+                "audio_path": request.audio_path,
+                "bgm_path": request.bgm_path,
+                "bgm_volume": request.bgm_volume,
+            })
+        return await asyncio.get_event_loop().run_in_executor(None, _run)
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[CapCut Export Error] {e}")
+        raise HTTPException(status_code=500,
+                            detail=f"{type(e).__name__}: {str(e)[:300]}")
 
 def _ensure_port_free(port, host="127.0.0.1"):
     """포트가 사용 중이면 점유 프로세스를 종료하고 재시도한다.

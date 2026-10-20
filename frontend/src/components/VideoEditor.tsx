@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useRef } from 'react';
+﻿import React, { useState, useCallback, useMemo, useRef } from 'react';
 import { 
   ChevronLeft, 
   Video, 
@@ -23,8 +23,10 @@ import {
   Settings2
 } from 'lucide-react';
 import type { LucideProps } from 'lucide-react';
-import { type AppContent, type SceneCandidates, type ScriptItem, type ProjectMeta, type SceneLayout, type CaptionStyle, type StickerItem, assetUrl } from '../services/api';
+import { type AppContent, type SceneCandidates, type ScriptItem, type ProjectMeta, type SceneLayout, type CaptionStyle, type StickerItem, type BandLayout, assetUrl } from '../services/api';
 import { customStyles } from '../constants/data';
+import { radiusBorder } from './SubtitlePresetSelect';
+import { fitSubtitleLines } from '../utils/subtitleSplit';
 import Timeline from './Timeline';
 import PropertiesPanel from './PropertiesPanel';
 
@@ -33,6 +35,8 @@ interface VideoEditorProps {
   setContent: React.Dispatch<React.SetStateAction<AppContent | null>>;
   loading: boolean;
   handleFinalRender: () => void;
+  /** CapCut 데스크톱 초안으로 보내기 (없으면 버튼 숨김) */
+  onCapCutExport?: () => void;
   currentTime: number;
   videoDuration: number;
   isPlaying: boolean;
@@ -49,6 +53,8 @@ interface VideoEditorProps {
   showSceneCaptions: boolean;
   setShowSceneCaptions: (v: boolean) => void;
   captionStyle: CaptionStyle;
+  /** 상단 고정 문구 (있으면 장면별 밴드 대신 시작~끝 표시) */
+  pinnedCaption?: string | null;
   setCaptionStyle: React.Dispatch<React.SetStateAction<CaptionStyle>>;
   visualCandidates: Record<number, SceneCandidates>;
   setVisualCandidates: React.Dispatch<React.SetStateAction<Record<number, SceneCandidates>>>;
@@ -56,6 +62,7 @@ interface VideoEditorProps {
     preset: string;
     position: string;
     show_subtitles: boolean;
+    border_radius?: 'square' | 'round' | 'pill';
     y_offset: number;
     x_offset: number;
     font: string;
@@ -70,6 +77,7 @@ interface VideoEditorProps {
     preset: string;
     position: string;
     show_subtitles: boolean;
+    border_radius?: 'square' | 'round' | 'pill';
     y_offset: number;
     x_offset: number;
     font: string;
@@ -108,9 +116,16 @@ interface VideoEditorProps {
   setStickers: React.Dispatch<React.SetStateAction<StickerItem[]>>;
   audioUrl?: string;
   mediaFit: string;
+  /** 핏 여백 배경 (렌더와 동일). 'blur'(흐린 배경) / 'black' / 'color'. */
+  bgStyle?: string;
+  bgColor?: string;
+  /** 상/하단 밴드 레이아웃 (미리보기 = 렌더). 없으면 전체 화면. */
+  bandLayout?: BandLayout;
   sceneFits: Record<number, string>;
   setSceneFits: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   mediaZoom: number;
+  /** 가로 압축 % (100 = 원본 비율). 꽉 채우기 미리보기에만 적용. */
+  squeezePct?: number;
   // Navigation Props
   showBackButton?: boolean;
   onBack?: () => void;
@@ -171,6 +186,40 @@ export const isPortraitAspect = (v: string): boolean => {
   return c.startsWith('9:16') || c.startsWith('3:4');
 };
 
+/** '9:16 (Shorts)' → 9/16. 파싱 실패하면 16/9. */
+export const parseAspectRatio = (v: string): number => {
+  const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)/.exec((v || '').trim());
+  if (!m) return 16 / 9;
+  const w = parseFloat(m[1]);
+  const h = parseFloat(m[2]);
+  if (!w || !h) return 16 / 9;
+  return w / h;
+};
+
+/** '9:16 (Shorts)' → 렌더 캔버스 실측 [w, h] (백엔드 canvas_for_aspect와 동일).
+ *  미리보기 줄나눔을 렌더와 같은 기준으로 계산하는 데 쓴다. */
+export const canvasWH = (v: string): [number, number] => {
+  const c = normalizeAspect(v);
+  if (c.startsWith('9:16')) return [1080, 1920];
+  if (c.startsWith('1:1')) return [1080, 1080];
+  if (c.startsWith('3:4')) return [1080, 1440];
+  return [1920, 1080];
+};
+
+/** object-contain일 때 영상이 차지하는 스테이지 너비 비율.
+ *  cover 계열은 화면을 채우니 1. 수치 모르면 1(기존 동작 그대로).
+ *  16:9 스테이지에 9:16 영상이면 ≈0.32 → 자막이 검은 여백으로 안 삐져나간다.
+ */
+export const contentWidthFrac = (
+  stageAR: number, mediaW: number, mediaH: number, fit: string,
+): number => {
+  if (fit !== 'fit') return 1;
+  if (!(stageAR > 0) || !(mediaW > 0) || !(mediaH > 0)) return 1;
+  const mediaAR = mediaW / mediaH;
+  if (mediaAR >= stageAR) return 1;
+  return Math.min(1, mediaAR / stageAR);
+};
+
 export const resolveVisualSrc = (
   rawPath: string | undefined,
   idx: number,
@@ -185,10 +234,10 @@ export const resolveVisualSrc = (
   } else if (rawPath.startsWith('http')) {
     src = rawPath;
   } else {
-    const normalizedPath = rawPath.replace(/\\/g, '/');
-    const assetsMatch = normalizedPath.match(/.*(\/assets\/.*)/);
-    if (assetsMatch) {
-      src = assetUrl(assetsMatch[1]);
+      const normalizedPath = rawPath.replace(/\\/g, '/');
+      const assetsMatch = normalizedPath.match(/.*(\/(assets|exports)\/.*)/);
+      if (assetsMatch) {
+        src = assetUrl(assetsMatch[1]);
     } else {
       const pathWithAssets = normalizedPath.startsWith('assets/') ? normalizedPath :
                              (normalizedPath.startsWith('/assets/') ? normalizedPath.substring(1) : `assets/${normalizedPath}`);
@@ -224,6 +273,7 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   setContent,
   loading = false,
   handleFinalRender,
+  onCapCutExport,
   currentTime,
   videoDuration,
   isPlaying,
@@ -238,6 +288,7 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   setShowSceneCaptions,
   captionStyle,
   setCaptionStyle,
+  pinnedCaption,
   visualCandidates,
   setVisualCandidates,
   subtitleStyle,
@@ -265,9 +316,13 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   setStickers,
   audioUrl,
   mediaFit,
+  bandLayout,
   sceneFits,
   setSceneFits,
   mediaZoom,
+  bgStyle = 'blur',
+  bgColor = '#000000',
+  squeezePct = 100,
   showBackButton = false,
   onBack,
   backLabel = "Back",
@@ -284,6 +339,48 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   const [selectedItem, setSelectedItem] = useState<{ id: string | number; type: 'subtitle' | 'scene' | 'sfx' | 'bgm' | 'caption' | 'sticker' } | null>(null);
   const [dragScene, setDragScene] = useState<number | null>(null);
   const dragRef = useRef<{ idx: number; startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+  // 장면별 원본 크기 캐시 (커버 크기 계산용)
+  const [mediaDims, setMediaDims] = React.useState<Record<number, { w: number; h: number }>>({});
+  const saveDims = React.useCallback((idx: number, w: number, h: number) => {
+    if (!w || !h) return;
+    setMediaDims((prev) => (prev[idx]?.w === w && prev[idx]?.h === h
+      ? prev
+      : { ...prev, [idx]: { w, h } }));
+  }, []);
+  // 미디어 영역 종횡비 (밴드 제외). 커버 기준 크기 계산용.
+  const frameAR = React.useMemo(() => {
+    let ar = 9 / 16;
+    const m = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)/.exec(String(aspectRatio || ''));
+    if (m) {
+      const a = parseFloat(m[1]), b = parseFloat(m[2]);
+      if (a > 0 && b > 0) ar = a / b;
+    }
+    if (bandLayout?.enabled) {
+      const t = Math.min(45, Math.max(0, bandLayout.top_pct)) / 100;
+      const bo = Math.min(45, Math.max(0, bandLayout.bottom_pct)) / 100;
+      ar = ar / Math.max(0.05, 1 - t - bo);
+    }
+    return ar;
+  }, [aspectRatio, bandLayout]);
+  // 커버(꽉 채우기)일 때 이동 범위를 사진 끝 안으로 제한한다.
+  // 렌더는 창을 사진 안에 클램프해서 검은 바가 안 생기는데,
+  // 미리보기는 그대로 밀려 바가 뜨는 불일치가 있었다. 동일 규칙 적용.
+  const clampCoverXY = useCallback((idx: number, scale: number, x: number, y: number,
+    frameW: number, frameH: number): { x: number; y: number } => {
+    const cx = Math.min(0.5, Math.max(-0.5, x));
+    const cy = Math.min(0.5, Math.max(-0.5, y));
+    const _bandOn = !!bandLayout?.enabled;
+    const _fit = _bandOn ? bandLayout!.media_fit : (sceneFits[idx] ?? mediaFit);
+    const d = mediaDims[idx];
+    if (_fit !== 'crop' || !d || !d.w || !d.h || !frameW || !frameH) return { x: cx, y: cy };
+    const s = Math.max(0.25, scale || 1);
+    const q = Math.min(1, Math.max(0.5, (squeezePct ?? 100) / 100));
+    const imgAR = d.w / d.h, frAR = frameW / frameH;
+    // 백엔드도 x/y를 ±0.5로 받으므로 그 안으로 제한 (미리보기=렌더 일치)
+    const ox = Math.min(0.5, Math.max(0, (Math.max(1, imgAR / frAR) * s * q - 1) / 2));
+    const oy = Math.min(0.5, Math.max(0, (Math.max(1, frAR / imgAR) * s - 1) / 2));
+    return { x: Math.min(ox, Math.max(-ox, x)), y: Math.min(oy, Math.max(-oy, y)) };
+  }, [bandLayout, sceneFits, mediaFit, squeezePct, mediaDims]);
   const [showProjectModal, setShowProjectModal] = useState(showInitialProjectModal);
 
   // Sync state with prop
@@ -321,6 +418,28 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   const [isDraggingSubtitle, setIsDraggingSubtitle] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const videoContainerRef = useRef<HTMLDivElement>(null);
+
+  // 미리보기 스테이지 실측 크기. 자막·캡션 글자 크기를 렌더와 같은 기준으로
+  // 그리려면 스테이지 높이가 필요하다 (렌더 폰트 = 설정px × 캔버스높이/1080,
+  // 그걸 다시 스테이지/캔버스로 축소한 값으로 화면에 그린다).
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  React.useLayoutEffect(() => {
+    const el = videoContainerRef.current;
+    if (!el) return;
+    const measure = () => setStageSize((prev) => {
+      const w = el.clientWidth, h = el.clientHeight;
+      return prev.w === w && prev.h === h ? prev : { w, h };
+    });
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [aspectRatio]);
+
+  // 미리보기 글자 크기는 설정 px 그대로 보여준다 (읽고 만지는 맛).
+  // 렌더는 높이 비례로 키우므로(1080p 기준) 수치상 다르지만,
+  // 위치(%+중앙 앵커)·줄바꿈(80%)·스타일은 동일해서 자리 배치는 일치한다.
 
   // Layout resizing states (percentages)
   const containerRef = useRef<HTMLDivElement>(null);
@@ -479,7 +598,7 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
     e.stopPropagation();
     setSelectedItem({ id: sceneIdx, type: 'caption' });
     (e.target as Element).setPointerCapture?.(e.pointerId);
-    capDragRef.current = { startY: e.clientY, baseY: captionStyle.y_offset ?? 7, moved: false };
+    capDragRef.current = { startY: e.clientY, baseY: captionStyle.y_offset ?? 12, moved: false };
   }, [captionStyle.y_offset]);
   const handleCaptionPointerMove = useCallback((e: React.PointerEvent) => {
     const d = capDragRef.current;
@@ -495,6 +614,46 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
   const handleCaptionPointerUp = useCallback(() => {
     capDragRef.current = null;
   }, []);
+
+  // 텍스트 박스 코너 리사이즈 (상단 캡션·하단 자막 공용).
+  // 박스 중심에서의 거리 비율 → 폰트 크기. 렌더 클램프와 동일 범위
+  // (캡션 10~120, 자막 16~160)로 묶어야 편집=렌더가 된다.
+  const textResizeRef = useRef<{ startDist: number; base: number; kind: 'cap' | 'sub' } | null>(null);
+  const textCornerDown = (kind: 'cap' | 'sub') => (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    const box = (e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect();
+    if (!box || box.width <= 0 || box.height <= 0) return;
+    const startDist = Math.max(1, Math.hypot(
+      e.clientX - (box.left + box.width / 2), e.clientY - (box.top + box.height / 2)));
+    const base = kind === 'cap'
+      ? (captionStyle.font_size ?? 20) : (subtitleStyle.font_size ?? 20);
+    textResizeRef.current = { startDist, base, kind };
+  };
+  const textCornerMove = (e: React.PointerEvent) => {
+    const r = textResizeRef.current;
+    if (!r) return;
+    const box = (e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect();
+    if (!box || box.width <= 0 || box.height <= 0) return;
+    const dist = Math.max(1, Math.hypot(
+      e.clientX - (box.left + box.width / 2), e.clientY - (box.top + box.height / 2)));
+    const raw = r.base * (dist / r.startDist);
+    if (r.kind === 'cap') {
+      const ns = Math.min(120, Math.max(10, Math.round(raw)));
+      setCaptionStyle((prev) => (prev.font_size === ns ? prev : { ...prev, font_size: ns }));
+    } else {
+      const ns = Math.min(160, Math.max(16, Math.round(raw)));
+      setSubtitleStyle((prev) => (prev.font_size === ns ? prev : { ...prev, font_size: ns }));
+    }
+  };
+  const textCornerUp = () => { textResizeRef.current = null; };
+  const textCornerClass = (corner: 'tl' | 'tr' | 'bl' | 'br') =>
+    `absolute z-[95] w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-full shadow-md touch-none select-none ${
+      corner === 'tl' ? '-top-1 -left-1 cursor-nwse-resize' :
+      corner === 'tr' ? '-top-1 -right-1 cursor-nesw-resize' :
+      corner === 'bl' ? '-bottom-1 -left-1 cursor-nesw-resize' :
+      '-bottom-1 -right-1 cursor-nwse-resize'}`;
 
   // Scene corner-resize Logic (OpenCut식 코너 핸들 확대/축소)
   const resizeRef = useRef<{ startDist: number; baseScale: number } | null>(null);
@@ -518,11 +677,20 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const dist = Math.max(1, Math.hypot(e.clientX - cx, e.clientY - cy));
-    const ns = Math.min(3, Math.max(1, r.baseScale * (dist / r.startDist)));
-    setSceneLayouts((prev) => ({
-      ...prev,
-      [idx]: { scale: Math.round(ns * 100) / 100, x: prev[idx]?.x ?? 0, y: prev[idx]?.y ?? 0 },
-    }));
+    // 1 아래로도 줄인다 = 원본 크기대로(프레임보다 작게) 보이게 할 수 있다.
+    const ns = Math.min(3, Math.max(0.25, r.baseScale * (dist / r.startDist)));
+    setSceneLayouts((prev) => {
+      const rect2 = videoContainerRef.current?.getBoundingClientRect();
+      const _top = bandLayout?.enabled ? Math.min(45, Math.max(0, bandLayout.top_pct)) : 0;
+      const _bot = bandLayout?.enabled ? Math.min(45, Math.max(0, bandLayout.bottom_pct)) : 0;
+      const _mh = (rect2?.height || 0) * (1 - (_top + _bot) / 100);
+      const c = clampCoverXY(idx, ns * (mediaZoom / 100), prev[idx]?.x ?? 0, prev[idx]?.y ?? 0,
+        rect2?.width || 0, _mh);
+      return {
+        ...prev,
+        [idx]: { scale: Math.round(ns * 100) / 100, x: c.x, y: c.y },
+      };
+    });
   }, [setSceneLayouts]);
   const handleCornerPointerUp = useCallback(() => {
     resizeRef.current = null;
@@ -901,6 +1069,16 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
           >
             <Share2 size={16} className="group-hover:rotate-12 transition-transform" /> Export
           </button>
+          {onCapCutExport && (
+            <button
+              onClick={onCapCutExport}
+              disabled={loading}
+              title="타임라인 그대로 CapCut 데스크톱 초안으로 (영상·음성·자막·캡션)"
+              className="flex items-center gap-2 px-4 py-2 bg-zinc-900 hover:bg-black text-white rounded-2xl font-black text-[10px] sm:text-xs uppercase tracking-[0.1em] shadow-xl transition-all active:scale-95 shrink-0 disabled:opacity-50"
+            >
+              CapCut으로 보내기
+            </button>
+          )}
         </div>
       </div>
 
@@ -1102,7 +1280,7 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                                 src = img.path;
                               } else {
                                 const normalizedPath = img.path.replace(/\\/g, '/');
-                                const assetsMatch = normalizedPath.match(/.*(\/assets\/.*)/);
+                                const assetsMatch = normalizedPath.match(/.*(\/(assets|exports)\/.*)/);
                                 if (assetsMatch) {
                                   src = assetUrl(assetsMatch[1]);
                                 } else {
@@ -1506,13 +1684,54 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                   const isSceneSelected = selectedItem?.type === 'scene' && selectedItem.id === idx;
                   // 렌더와 동일한 맞춤으로 미리보기 (fit=포함 / fill=너비 채움·넘치면 크롭 / crop=꽉 채움)
                   // 확대(zoom)는 렌더에서 layout scale에 곱해지므로 미리보기도 동일 적용
-                  const effFit = sceneFits[idx] ?? mediaFit;
+                  // 밴드 활성 시엔 렌더와 똑같이 '가운데 영역에만 꽉 채운다'.
+                  const _bandOn = !!bandLayout?.enabled;
+                  const bandTopPct = _bandOn ? Math.min(45, Math.max(0, bandLayout!.top_pct)) : 0;
+                  const bandBotPct = _bandOn ? Math.min(45, Math.max(0, bandLayout!.bottom_pct)) : 0;
+                  const effFit = _bandOn ? bandLayout!.media_fit : (sceneFits[idx] ?? mediaFit);
                   const effScale = (layout.scale || 1) * (mediaZoom / 100);
+                  // 커버는 원본 비율 그대로 렌더와 같은 식으로 크기를 정한다
+                  // (object-cover 추측이 아니라 명시적 % + object-fill).
+                  // 가로 압축(q)은 너비에만 곱한다. fit이면 그대로 둔다.
+                  const effQ = effFit === 'crop'
+                    ? Math.min(1, Math.max(0.5, (squeezePct ?? 100) / 100))
+                    : 1;
+                  const md = mediaDims[idx];
+                  const imgAR = md && md.h ? md.w / md.h : 0;
+                  let coverStyle: React.CSSProperties | undefined;
+                  if (effFit === 'crop' && imgAR > 0) {
+                    coverStyle = {
+                      width: `${100 * Math.max(1, imgAR / frameAR) * effQ}%`,
+                      height: `${100 * Math.max(1, frameAR / imgAR)}%`,
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      objectFit: 'fill',
+                      flexShrink: 0,
+                    };
+                  }
                   const fitClass = effFit === 'fit' ? 'object-contain' : 'object-cover';
+                  // 클립 모션을 장면 구간 길이에 맞춘다 (반복재생 금지).
+                  // 렌더와 동일 규칙: 길면 빠르게·짧으면(0.34배까지) 늦춰서 딱 맞추고,
+                  // 그보다 짧으면 원속도로 재생 후 마지막 프레임 유지
+                  // (= 렌더의 freeze-fill과 동일).
+                  // naturalDuration은 메타데이터 로드 후에 알 수 있어 함수로 둔다.
+                  const rateFor = (el: HTMLVideoElement) => {
+                    const dur = el.duration && isFinite(el.duration) ? el.duration : segLen;
+                    const usable = Math.max(0.1, (trimOut ?? dur) - trimIn);
+                    const seg = Math.max(0.1, segLen);
+                    const r = usable / seg;
+                    if (r >= 0.34) return Math.min(4, r);
+                    return 1;
+                  };
                   return (
                     <div
                       key={idx}
+                      // inset-0 유지가 중요하다: inset-x-0만 쓰면 높이가 auto가
+                      // 되어 이미지/영상이 사라진다(밴드 꺼짐 + 영상 안 보임 버그).
                       className="absolute inset-0 flex items-center justify-center overflow-hidden bg-black"
+                      style={bandTopPct || bandBotPct
+                        ? { top: `${bandTopPct}%`, bottom: `${bandBotPct}%` }
+                        : undefined}
                       onClick={(e) => { e.stopPropagation(); setSelectedItem({ id: idx, type: 'scene' }); }}
                     >
                       {isSceneSelected && (
@@ -1555,20 +1774,26 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                               if (!d || d.idx !== idx) return;
                               const frame = (e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect();
                               if (!frame || frame.width <= 0 || frame.height <= 0) return;
-                              const nx = Math.min(0.5, Math.max(-0.5, d.baseX + (e.clientX - d.startX) / frame.width));
-                              const ny = Math.min(0.5, Math.max(-0.5, d.baseY + (e.clientY - d.startY) / frame.height));
+                              const rawX = d.baseX + (e.clientX - d.startX) / frame.width;
+                              const rawY = d.baseY + (e.clientY - d.startY) / frame.height;
+                              // 커버면 사진 끝 밖으로 못 나가게 (검은 바 방지)
+                              const c = clampCoverXY(idx, (layout.scale || 1) * (mediaZoom / 100), rawX, rawY, frame.width, frame.height);
                               setSceneLayouts((prev) => ({
                                 ...prev,
-                                [idx]: { scale: prev[idx]?.scale ?? 1, x: nx, y: ny },
+                                [idx]: { scale: prev[idx]?.scale ?? 1, x: c.x, y: c.y },
                               }));
                             }}
                             onPointerUp={() => { dragRef.current = null; setDragScene(null); }}
                             onPointerCancel={() => { dragRef.current = null; setDragScene(null); }}
                             onWheel={(e) => {
-                              const ns = Math.min(3, Math.max(1, layout.scale * Math.exp(-e.deltaY * 0.0015)));
+                              // 1 아래로도 줄인다 = 원본 크기대로(프레임보다 작게) 보이게 할 수 있다.
+                              const ns = Math.min(3, Math.max(0.25, layout.scale * Math.exp(-e.deltaY * 0.0015)));
+                              const fr = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+                              const c = clampCoverXY(idx, ns * (mediaZoom / 100), layout.x ?? 0, layout.y ?? 0,
+                                fr?.width || 0, fr?.height || 0);
                               setSceneLayouts((prev) => ({
                                 ...prev,
-                                [idx]: { scale: ns, x: prev[idx]?.x ?? 0, y: prev[idx]?.y ?? 0 },
+                                [idx]: { scale: ns, x: c.x, y: c.y },
                               }));
                             }}
                             onDoubleClick={() => {
@@ -1579,36 +1804,91 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                               });
                             }}
                           >
+                            {/* 핏 여백 배경 (렌더와 동일). 블러는 원본을 뒤에 깔고,
+                                단색은 색을 깔는다. 검정은 컨테이너가 이미 검정. */}
+                            {effFit === 'fit' && bgStyle === 'blur' && (
+                              isVideoSrc(src) ? (
+                                <video
+                                  src={src}
+                                  aria-hidden
+                                  tabIndex={-1}
+                                  className="absolute inset-0 w-full h-full object-cover blur-2xl scale-125 pointer-events-none"
+                                  muted playsInline preload="auto" autoPlay
+                                  ref={(el) => {
+                                    if (!el) return;
+                                    try {
+                                      const r = rateFor(el);
+                                      if (el.playbackRate !== r) el.playbackRate = r;
+                                    } catch { /* 무시 */ }
+                                    if (isPlaying) { el.play().catch(() => {}); } else { el.pause(); }
+                                  }}
+                                />
+                              ) : (
+                                <img
+                                  src={src}
+                                  aria-hidden
+                                  alt=""
+                                  draggable={false}
+                                  className="absolute inset-0 w-full h-full object-cover blur-2xl scale-125 pointer-events-none"
+                                />
+                              )
+                            )}
+                            {effFit === 'fit' && bgStyle === 'color' && (
+                              <div aria-hidden className="absolute inset-0 pointer-events-none" style={{ backgroundColor: bgColor }} />
+                            )}
                             {isVideoSrc(src) ? (
                               <video
                                 key={`${src}#${trimIn}-${trimOut ?? ''}`}
                                 src={src}
-                                className={`w-full h-full ${fitClass} pointer-events-none`}
-                                muted loop playsInline preload="auto" autoPlay
+                                className={`relative z-10 w-full h-full ${coverStyle ? '' : fitClass} pointer-events-none`}
+                                style={coverStyle}
+                                muted playsInline preload="auto" autoPlay
                                 ref={(el) => {
                                   if (!el) return;
+                                  // 모션 속도를 장면 구간에 맞춘다 (끝나면 마지막 프레임 유지).
+                                  try {
+                                    const r = rateFor(el);
+                                    if (el.playbackRate !== r) el.playbackRate = r;
+                                  } catch { /* playbackRate 미지원 무시 */ }
                                   if (el.currentTime < trimIn || (trimOut != null && el.currentTime >= trimOut)) {
-                                    try { el.currentTime = trimIn; } catch {}
+                                    try { el.currentTime = trimIn; } catch { /* seek 불가 시 무시 */ }
                                   }
                                   if (isPlaying) {
-                                    el.play().catch(() => {});
+                                    el.play().catch(() => { /* 자동재생 차단 무시 */ });
                                   } else {
                                     el.pause();
                                   }
                                 }}
+                                onLoadedMetadata={(e) => {
+                                  try {
+                                    const el = e.currentTarget;
+                                    if (el.videoWidth && el.videoHeight) {
+                                      saveDims(idx, el.videoWidth, el.videoHeight);
+                                    }
+                                  } catch { /* 크기 캐시 실패 무시 */ }
+                                  try { e.currentTarget.playbackRate = rateFor(e.currentTarget); } catch { /* 미지원 무시 */ }
+                                }}
                                 onTimeUpdate={(e) => {
                                   const el = e.currentTarget;
+                                  // 트림 아웃을 지정했으면 그 지점에서 멈춘다 (반복하지 않음).
                                   if (trimOut != null && el.currentTime >= trimOut) {
-                                    try { el.currentTime = trimIn; } catch {}
+                                    try { el.pause(); el.currentTime = trimOut; } catch { /* seek 불가 시 정지만 */ }
                                   }
                                 }}
                               />
                             ) : (
-                              <img
+                                <img
                                 src={src}
-                                className={`w-full h-full ${fitClass} pointer-events-none`}
+                                className={`relative z-10 w-full h-full ${coverStyle ? '' : fitClass} pointer-events-none`}
+                                style={coverStyle}
                                 alt={`Scene ${idx + 1}`}
                                 draggable={false}
+                                onLoad={(e) => {
+                                  const el = e.currentTarget;
+                                  if (el.naturalWidth && el.naturalHeight) {
+                                    saveDims(idx, el.naturalWidth, el.naturalHeight);
+                                  }
+                                }}
                               />
                             )}
                           </div>
@@ -1640,21 +1920,80 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                 return null;
               })}
 
+              {/* 상/하단 밴드 (렌더와 동일한 배치·색·모서리) */}
+              {bandLayout?.enabled && (bandLayout.top_pct > 0 || bandLayout.bottom_pct > 0) && (
+                <div className="absolute inset-0 z-[90] pointer-events-none">
+                  {bandLayout.top_pct > 0 && (
+                    <div
+                      className="absolute left-0 right-0 top-0"
+                      style={{
+                        height: `${bandLayout.top_pct}%`,
+                        background: bandLayout.top_color,
+                        borderBottomLeftRadius: bandLayout.radius,
+                        borderBottomRightRadius: bandLayout.radius,
+                        borderBottom: bandLayout.divider ? '1px solid rgba(255,255,255,0.18)' : undefined,
+                      }}
+                    />
+                  )}
+                  {bandLayout.bottom_pct > 0 && (
+                    <div
+                      className="absolute left-0 right-0 bottom-0"
+                      style={{
+                        height: `${bandLayout.bottom_pct}%`,
+                        background: bandLayout.bottom_color,
+                        borderTopLeftRadius: bandLayout.radius,
+                        borderTopRightRadius: bandLayout.radius,
+                        borderTop: bandLayout.divider ? '1px solid rgba(255,255,255,0.18)' : undefined,
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
               {/* Subtitle Overlay */}
               {subtitleStyle.show_subtitles && srtData.map((srt) => {
                 if (currentTime >= srt.start && currentTime <= srt.end) {
                   const isSelected = selectedItem?.type === 'subtitle' && selectedItem.id === srt.id;
                   const subAnim = ((subtitleStyle as { animation?: string }).animation ?? 'none');
+                  // 표시 크기는 설정 px 그대로 (설계 의도). 잘림(…)만 막는다:
+                  // 줄나눔을 '실제 표시 박스' 기준으로 계산해 2줄에 맞춘다.
+                  const [canvasW] = canvasWH(aspectRatio);
+                  const dispFont = Math.max(1, subtitleStyle.font_size);
+                  const dispW = (stageSize.w > 0 ? stageSize.w : canvasW) * 0.8;
+                  const subFit = fitSubtitleLines(srt.text, dispFont, dispW, 2);
+const subLines = subFit.lines.join('\n');
+                  const subFontSize = subFit.fontSize;
+                  // 자막은 밴드 유무와 무관하게 캔버스 전체에 배치 가능
+                  // (렌더와 동일 규칙: 상단 캡션만 상단 밴드로 제한).
+                  const _subY = subtitleStyle.y_offset ?? 85;
+                  // 테두리는 text-shadow로 '바깥쪽'에만 그린다.
+                  // -webkit-text-stroke는 글자 중심선에 걸쳐 그려져서,
+                  // 작은 미리보기 폰트에서는 얇은 획을 검정이 다 덮어
+                  // '전부 검정'으로 보였다(사용자 보고). 렌더(Pillow)도
+                  // 스트로크는 바깥쪽으로만 커지므로 이쪽이 실제와 가깝다.
+                  const _strokeW = Math.max(0, Number(subtitleStyle.stroke_width) || 0);
+                  const _strokeC = subtitleStyle.stroke_color;
+                  const _hasStroke = _strokeW > 0 && !!_strokeC
+                    && String(_strokeC).trim().toLowerCase() !== 'transparent';
+                  const _outline = _hasStroke
+                    ? Array.from({ length: 16 }, (_, i) => {
+                        const a = (i / 16) * Math.PI * 2;
+                        const x = (Math.cos(a) * _strokeW).toFixed(2);
+                        const y = (Math.sin(a) * _strokeW).toFixed(2);
+                        return `${x}px ${y}px 0 ${_strokeC}`;
+                      }).join(', ')
+                    : '';
                   return (
                     <div
                       key={`${srt.id}-${subAnim}`}
                       className="absolute flex justify-center text-center z-[100] pointer-events-none"
-                      style={{ 
-                        top: `${subtitleStyle.y_offset ?? 90}%`,
+                      style={{
+                        top: `${_subY}%`,
                         left: `${subtitleStyle.x_offset ?? 50}%`,
                         transform: 'translate(-50%, -50%)',
                         width: 'max-content',
-                        maxWidth: '90%',
+                        // 영상 영역을 넘지 않게 (레터박스 시 검은 여백으로 삐져나감 방지)
+                        maxWidth: '80%',
                       }}
                     >
                       <div
@@ -1668,13 +2007,21 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                           padding: isSelected ? '4px 8px' : '0'
                         }}
                       >
-                        {/* Handles when selected */}
+                        {/* Handles when selected — 코너 드래그로 글자 크기 */}
                         {isSelected && (
                           <>
-                            <div className="absolute -top-1.5 -left-1.5 w-3 h-3 bg-white rounded-full shadow-sm" />
-                            <div className="absolute -top-1.5 -right-1.5 w-3 h-3 bg-white rounded-full shadow-sm" />
-                            <div className="absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white rounded-full shadow-sm" />
-                            <div className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white rounded-full shadow-sm" />
+                            {(['tl', 'tr', 'bl', 'br'] as const).map((corner) => (
+                              <div
+                                key={corner}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onPointerDown={textCornerDown('sub')}
+                                onPointerMove={textCornerMove}
+                                onPointerUp={textCornerUp}
+                                onPointerCancel={textCornerUp}
+                                title="드래그로 글자 크기"
+                                className={textCornerClass(corner)}
+                              />
+                            ))}
                             <div className="absolute -top-8 left-1/2 -translate-x-1/2 w-5 h-5 bg-white rounded-full shadow-sm flex items-center justify-center">
                               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                                 <path d="M21.5 2v6h-6M2.13 15.57a10 10 0 1 0 5.57-12.89l-4.43 3.32"/>
@@ -1684,18 +2031,26 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                         )}
                         <span
                           style={{
-                            fontSize: `${subtitleStyle.font_size}px`,
+                            // 렌더와 같은 비례 크기(줄 수 맞춰 자동 축소된 값).
+                            fontSize: `${Math.max(1, subFontSize)}px`,
                             color: subtitleStyle.color,
                             fontFamily: subtitleStyle.font,
                             textAlign: (((subtitleStyle as { text_align?: string }).text_align ?? 'center') as 'left' | 'center' | 'right'),
-                            WebkitTextStroke: `${subtitleStyle.stroke_width}px ${subtitleStyle.stroke_color}`,
+                            WebkitTextStroke: '0px transparent',
                             backgroundColor: subtitleStyle.bg_color !== 'transparent' ? subtitleStyle.bg_color : undefined,
                             padding: subtitleStyle.bg_color !== 'transparent' ? '4px 12px' : '0',
-                            borderRadius: '8px',
+                            borderRadius: radiusBorder(
+                              (subtitleStyle as { border_radius?: 'square' | 'round' | 'pill' }).border_radius,
+                              Math.max(1, subFontSize)),
                             lineHeight: 1.4,
                             fontWeight: 'bold',
-                            textShadow: '0 2px 10px rgba(0,0,0,0.5)',
-                            display: 'inline-block',
+                            textShadow: [_outline, '0 2px 10px rgba(0,0,0,0.5)']
+                              .filter(Boolean).join(', '),
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical' as const,
+                            overflow: 'hidden',
+                            whiteSpace: 'pre-line',
                             maxWidth: '100%',
                             wordBreak: 'keep-all',
                             overflowWrap: 'break-word',
@@ -1704,7 +2059,7 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                             ...(subAnim === 'pulse' ? { animation: 'subPulse 0.8s ease-in-out infinite' } : {}),
                           }}
                         >
-                          {srt.text}
+                          {subLines}
                         </span>
                       </div>
                     </div>
@@ -1713,49 +2068,99 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                 return null;
               })}
 
-              {/* Scene Caption Band (상단): 씬별 subtitle을 나레이션 자막과 다른 스타일로 */}
-              {showSceneCaptions && (() => {
+              {/* Scene Caption Band (상단): 고정 모드면 이 문구 하나로 시작~끝까지 */}
+              {(showSceneCaptions || (pinnedCaption || '').trim()) && (() => {
                 const sceneIdx = (content?.scenes || []).findIndex((_, idx) => {
                   const r = getTimelineRange(content?.script, idx);
                   return currentTime >= parseFloat(r.start) && currentTime <= parseFloat(r.end);
                 });
-                const capText = sceneIdx !== -1 ? (content?.scenes[sceneIdx]?.subtitle || '').trim() : '';
+                const pinned = (pinnedCaption || '').trim();
+                const capText = pinned
+                  ? pinned
+                  : (sceneIdx !== -1 ? (content?.scenes[sceneIdx]?.subtitle || '').trim() : '');
                 if (!capText) return null;
                 const isCapSelected = selectedItem?.type === 'caption' && selectedItem.id === sceneIdx;
                 const capAnim = ((captionStyle as { animation?: string }).animation ?? 'none');
+                // 고정 문구가 장면 밖(간격)에 뜨면 선택·이동 불가 (표시만)
+                const capLocked = sceneIdx === -1;
+                const [capW] = canvasWH(aspectRatio);
+                const capDispFont = Math.max(1, captionStyle.font_size);
+                const capDispW = (stageSize.w > 0 ? stageSize.w : capW) * 0.8;
+                const capFit = fitSubtitleLines(capText, capDispFont, capDispW, 3);
+                const capLines = capFit.lines.join('\n');
+                // CapCut 캡션처럼 흰 글자 + 검정 외곽선을 미리보기에도 그린다.
+                // 렌더(Pillow)와 같이 바깥쪽으로만 번지도록 text-shadow를 쓴다.
+                const _capStrokeW = Math.max(0, Number(captionStyle.stroke_width) || 0);
+                const _capStrokeC = captionStyle.stroke_color;
+                const _capHasStroke = _capStrokeW > 0 && !!_capStrokeC
+                  && String(_capStrokeC).trim().toLowerCase() !== 'transparent';
+                const _capOutline = _capHasStroke
+                  ? Array.from({ length: 16 }, (_, i) => {
+                      const a = (i / 16) * Math.PI * 2;
+                      const x = (Math.cos(a) * _capStrokeW).toFixed(2);
+                      const y = (Math.sin(a) * _capStrokeW).toFixed(2);
+                      return `${x}px ${y}px 0 ${_capStrokeC}`;
+                    }).join(', ')
+                  : '';
                 return (
                   <div
                     key={`scenecap-${sceneIdx}-${capAnim}`}
                     className="absolute flex justify-center text-center z-[90] pointer-events-none"
-                    style={{ top: `${captionStyle.y_offset ?? 7}%`, left: '50%', transform: 'translate(-50%, -50%)', width: 'max-content', maxWidth: '80%' }}
+                    style={{ top: `${(() => {
+                    // 밴드 활성 시 상단 밴드 안으로 가둔다 (렌더와 동일 규칙)
+                    const on = !!bandLayout?.enabled;
+                    const t = on ? Math.min(45, Math.max(0, bandLayout!.top_pct)) : 0;
+                    const raw = captionStyle.y_offset ?? 12;
+                    return t > 0
+                      ? Math.min(Math.max(raw, Math.min(t * 0.3, 6)), t - Math.min(t * 0.3, 6))
+                      : raw;
+                  })()}%`, left: '50%', transform: 'translate(-50%, -50%)', width: 'max-content', maxWidth: '80%' }}
                   >
                     <span
-                      onPointerDown={(e) => handleCaptionPointerDown(e, sceneIdx)}
-                      onPointerMove={(e) => handleCaptionPointerMove(e)}
-                      onPointerUp={handleCaptionPointerUp}
-                      onPointerCancel={handleCaptionPointerUp}
-                      onClick={(e) => { e.stopPropagation(); setSelectedItem({ id: sceneIdx, type: 'caption' }); }}
-                      title="씬 자막 (드래그로 상하 이동 · 클릭해서 수정)"
-                      className={`pointer-events-auto cursor-move touch-none select-none ${isCapSelected ? 'ring-1 ring-amber-300 ring-offset-0 border border-amber-300 border-dashed bg-black/20' : ''}`}
+                      onPointerDown={capLocked ? undefined : (e) => handleCaptionPointerDown(e, sceneIdx)}
+                      onPointerMove={capLocked ? undefined : (e) => handleCaptionPointerMove(e)}
+                      onPointerUp={capLocked ? undefined : handleCaptionPointerUp}
+                      onPointerCancel={capLocked ? undefined : handleCaptionPointerUp}
+                      onClick={capLocked ? undefined : (e) => { e.stopPropagation(); setSelectedItem({ id: sceneIdx, type: 'caption' }); }}
+                      title={capLocked ? '고정 자막 (표시만)' : '씬 자막 (드래그로 상하 이동 · 클릭해서 수정 · 모서리로 글자 크기)'}
+                      className={`relative ${capLocked ? 'pointer-events-none' : 'pointer-events-auto cursor-move touch-none select-none'} ${isCapSelected ? 'ring-1 ring-amber-300 ring-offset-0 border border-amber-300 border-dashed bg-black/20' : ''}`}
                       style={{
-                        fontSize: `${captionStyle.font_size}px`,
+                        fontSize: `${Math.max(1, capFit.fontSize)}px`,
                         color: captionStyle.color,
                         fontFamily: subtitleStyle.font,
-                        WebkitTextStroke: '1px black',
+                        WebkitTextStroke: '0px transparent',
                         backgroundColor: captionStyle.bg_color !== 'transparent' ? captionStyle.bg_color : undefined,
                         padding: captionStyle.bg_color !== 'transparent' ? '3px 10px' : '0',
-                        borderRadius: '8px',
+                        borderRadius: radiusBorder(
+                          captionStyle.border_radius,
+                          Math.max(1, capFit.fontSize)),
                         lineHeight: 1.4,
                         fontWeight: 'bold',
-                        textShadow: '0 2px 8px rgba(0,0,0,0.6)',
-                        display: 'inline-block',
+                        textShadow: [_capOutline, '0 2px 8px rgba(0,0,0,0.6)']
+                          .filter(Boolean).join(', '),
+                        display: '-webkit-box',
+                        WebkitLineClamp: 3,
+                        WebkitBoxOrient: 'vertical' as const,
+                        overflow: 'hidden',
+                        whiteSpace: 'pre-line',
                         maxWidth: '100%',
                         wordBreak: 'keep-all',
                         overflowWrap: 'break-word',
                         animation: capAnim === 'none' ? undefined : `${capAnim === 'slide' ? 'subSlideUp' : capAnim === 'typing' ? 'subTyping' : capAnim === 'pulse' ? 'subPulse' : 'subFadeIn'} 0.3s ease-out`
                       }}
                     >
-                      {capText}
+                      {capLines}
+                      {isCapSelected && (['tl', 'tr', 'bl', 'br'] as const).map((corner) => (
+                        <span
+                          key={corner}
+                          onPointerDown={textCornerDown('cap')}
+                          onPointerMove={textCornerMove}
+                          onPointerUp={textCornerUp}
+                          onPointerCancel={textCornerUp}
+                          title="드래그로 글자 크기"
+                          className={textCornerClass(corner)}
+                        />
+                      ))}
                     </span>
                   </div>
                 );

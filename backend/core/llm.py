@@ -21,6 +21,31 @@ warnings.filterwarnings(
 _client = None
 _api_key = None
 
+# Gemini 호출 타임아웃 5분 (밀리초). SDK 기본값은 무제한이라
+# 끊긴 연결·폭주(AFC 루프 등)에 영원히 멈춘다 (99%에서 멈춤 실측).
+# 넘기면 에러 → 폴백 체인이 다음 모델로 넘어간다.
+_TIMEOUT_MS = 300_000
+
+
+def _with_timeout(config):
+    """GenerateContentConfig에 http_options.timeout을 보장한다."""
+    if config is None:
+        return _types.GenerateContentConfig(
+            http_options=_types.HttpOptions(timeout=_TIMEOUT_MS))
+    if isinstance(config, dict):
+        if config.get("http_options") is None:
+            config = {**config,
+                      "http_options": _types.HttpOptions(timeout=_TIMEOUT_MS)}
+        return _types.GenerateContentConfig(**{
+            k: v for k, v in config.items() if v is not None
+        })
+    try:
+        if getattr(config, "http_options", None) is None:
+            config.http_options = _types.HttpOptions(timeout=_TIMEOUT_MS)
+    except Exception:
+        pass
+    return config
+
 
 def configure(api_key):
     """API 키 설정 (기존 genai.configure 대체)."""
@@ -90,7 +115,9 @@ class GenModel:
                 config = _types.GenerateContentConfig(**{
                     k: v for k, v in config.items() if v is not None
                 })
-            kwargs["config"] = config
+            kwargs["config"] = _with_timeout(config)
+        else:
+            kwargs["config"] = _with_timeout(None)
         return self._cli().models.generate_content(**kwargs)
 
     async def generate_content_async(self, contents, config=None):
@@ -102,7 +129,9 @@ class GenModel:
                 config = _types.GenerateContentConfig(**{
                     k: v for k, v in config.items() if v is not None
                 })
-            kwargs["config"] = config
+            kwargs["config"] = _with_timeout(config)
+        else:
+            kwargs["config"] = _with_timeout(None)
         return await self._cli().aio.models.generate_content(**kwargs)
 
 

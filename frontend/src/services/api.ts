@@ -55,6 +55,8 @@ export interface StockVideo {
   preview?: string;
   kind?: string;
   source?: string;
+  /** 여행 클립 등: 이 미디어가 몇 번째 사진을 쓴 것인지 */
+  image_index?: number;
 }
 
 export interface ImageGenConfig {
@@ -393,6 +395,36 @@ export interface ProviderPlan {
   cost_warning: string;
 }
 
+/** 누적 LLM 비용 원장(GET /providers/cost). 모델별 + 작업별(op) 실측. */
+export interface LLMCostRow {
+  id: string;
+  label: string;
+  calls: number;
+  ok: number;
+  failed: number;
+  in: number;
+  out: number;
+  reasoning: number;
+  usd: number;
+  ms: number;
+}
+export interface LLMCostOp {
+  op: string;
+  calls: number;
+  in: number;
+  out: number;
+  reasoning: number;
+  usd: number;
+  ms: number;
+}
+export interface LLMCostLedger {
+  rows: LLMCostRow[];
+  by_op: LLMCostOp[];
+  total_usd: number;
+  total_krw: number;
+  usd_krw: number;
+}
+
 export interface ToggleResult {
   ok: boolean;
   kind: string;
@@ -564,12 +596,39 @@ export interface SceneLayout {
   y: number; // 화면 높이 비율 오프셋 (-0.5 ~ 0.5)
 }
 
+export type CaptionRadius = 'square' | 'round' | 'pill';
+
+/** 상/하단 밴드 레이아웃 (제작설정 → 화면 레이아웃).
+ *  미디어를 가운데 영역에만 꽉 채워(crop) 렌더하고, 위/아래 밴드에
+ *  씬 캡션·자막을 둔다. 줌 모션이 있어도 프레임 크기는 변하지 않는다. */
+export type BandLayout = {
+  enabled: boolean;
+  top_pct: number;
+  bottom_pct: number;
+  top_color: string;
+  bottom_color: string;
+  radius: number;
+  divider: boolean;
+  media_fit: 'fit' | 'fill' | 'crop';
+};
+
 export interface CaptionStyle {
   font_size: number;
   color: string;
+  /** 'transparent' = 배경 없음 */
   bg_color?: string;
   y_offset: number;
   animation?: string;
+  /** 배경 모서리: square(각진, 렌더 기본) / round(둥근) / pill(동그란) */
+  border_radius?: CaptionRadius;
+  /** 글자 테두리 색. 'transparent'면 없���. (흰색 글자 + 검정 테두리 등) */
+  stroke_color?: string;
+  /** 글자 테두리 두께(px, 미리보기 기준). 0이면 없음 */
+  stroke_width?: number;
+  /** 텍스트 정렬 */
+  text_align?: string;
+  /** 배경 밴드 사용 여부. false면 bg_color를 'transparent'로 보낸다 */
+  bg_enabled?: boolean;
 }
 
 export interface StickerItem {
@@ -595,11 +654,13 @@ export interface RenderRequest {
     color: string;
     stroke_color: string;
     stroke_width: number;
-    bg_color?: string;
+    /** null = 배경 없음. undefined로 두면 백엔드 기본 rgba(0,0,0,0.45)이 들어간다. */
+    bg_color?: string | null;
     text_align?: string;
     animation?: string;
     y_offset: number;
     show_subtitles: boolean;
+    border_radius?: CaptionRadius;
   };
   audio_edit?: {
     bgm_path?: string;
@@ -611,9 +672,13 @@ export interface RenderRequest {
   caption_style?: {
     font_size: number;
     color: string;
-    bg_color?: string;
+    /** null = 배경 없음. undefined로 두면 백엔드 기본 rgba(0,0,0,0.45)이 쓰인다. */
+    bg_color?: string | null;
     y_offset: number;
     animation?: string;
+    border_radius?: CaptionRadius;
+    stroke_color?: string;
+    stroke_width?: number;
   };
   aspect_ratio?: string;
   transition?: { type: string; duration: number };
@@ -625,6 +690,24 @@ export interface RenderRequest {
   bg_style?: string;
   bg_color?: string;
   fit_zoom?: number;
+  /** 가로 압축 (0.85~1.0). 꽉 채우기에서 가로를 더 보여줌 */
+  squeeze?: number;
+  /** 상/하단 밴드 레이아웃 (인기 쇼츠 스타일). enabled=false면 무시 */
+  band_layout?: {
+    enabled: boolean;
+    top_pct: number;
+    bottom_pct: number;
+    top_color?: string;
+    bottom_color?: string;
+    top_image?: string | null;
+    bottom_image?: string | null;
+    radius?: number;
+    divider?: boolean;
+    divider_color?: string;
+    media_fit?: 'fit' | 'fill' | 'crop';
+  };
+  /** 편집창에서 드래그로 정한 장면별 프레이밍: {sceneIdx:{scale,x,y}} */
+  scene_layouts?: Record<number, { scale?: number; x?: number; y?: number }>;
 }
 
 const handleFetch = async (url: string, options: RequestInit) => {
@@ -713,6 +796,229 @@ export const api = {
     return handleFetch(`${API_BASE_URL}/visuals/stock-videos?keyword=${encodeURIComponent(keyword)}&count=${count}&refresh=${refresh ? 'true' : 'false'}`, {});
   },
 
+  // ── 쇼핑 쇼츠 ────────────────────────────────────────────
+  getShopOptions: async () => {
+    return handleFetch(`${API_BASE_URL}/shorts/shop-options`, {});
+  },
+
+  getShopPresets: async () => {
+    return handleFetch(`${API_BASE_URL}/shorts/shop-presets`, {});
+  },
+
+  fetchProduct: async (url: string) => {
+    return handleFetch(`${API_BASE_URL}/shop/product-fetch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  saveShopPreset: async (data: { name: string; axes: Record<string, string>; extra_instructions?: string }) => {
+    return handleFetch(`${API_BASE_URL}/shorts/shop-presets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  deleteShopPreset: async (id: string) => {
+    return handleFetch(`${API_BASE_URL}/shorts/shop-presets/${id}`, { method: 'DELETE' });
+  },
+
+  createShopVariants: async (data: {
+    product?: string;
+    selling_points?: string;
+    target?: string;
+    duration?: number;
+    preset_id?: string;
+    hook_id?: string;
+    tone_id?: string;
+    structure_id?: string;
+    cta_id?: string;
+    reference_reports?: Array<Record<string, unknown>>;
+    product_images?: string[];
+    product_detail?: Record<string, unknown> | null;
+    extra_instructions?: string;
+    variant_count?: number;
+  }) => {
+    return handleFetch(`${API_BASE_URL}/shorts/shop-variants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  /* ── 여행 쇼츠 ─────────────────────────────────────── */
+  getTravelOptions: async () => {
+    return handleFetch(`${API_BASE_URL}/shorts/travel-options`, {});
+  },
+
+  analyzeTravelImages: async (files: File[], hint?: string, signal?: AbortSignal) => {
+    const form = new FormData();
+    // 백엔드 상한 10장에 맞춤 (예전 5장 슬라이스는 ✓ 선택을 조용히 잘랐다)
+    files.slice(0, 10).forEach((f) => form.append('files', f));
+    if (hint) form.append('hint', hint);
+    return handleFetch(`${API_BASE_URL}/travel/analyze-images`, {
+      method: 'POST',
+      body: form,
+      ...(signal ? { signal } : {}),
+    });
+  },
+
+  createTravelVariants: async (data: {
+    analysis?: Record<string, unknown> | null;
+    duration?: number;
+    template_id?: string;
+    preset_id?: string;
+    hook_id?: string;
+    tone_id?: string;
+    structure_id?: string;
+    cta_id?: string;
+    reference_reports?: Array<Record<string, unknown>>;
+    image_count?: number;
+    analyzed_indices?: number[];
+    extra_instructions?: string;
+    variant_count?: number;
+    template_body_override?: string;
+    signal?: AbortSignal;
+  }) => {
+    const { signal, ...body } = data;
+    return handleFetch(`${API_BASE_URL}/shorts/travel-variants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+  },
+
+  getTravelTemplates: async () => {
+    return handleFetch(`${API_BASE_URL}/shorts/travel-templates`, {});
+  },
+
+  saveTravelTemplate: async (data: { template_id: string; name?: string; body: string }) => {
+    return handleFetch(`${API_BASE_URL}/shorts/travel-templates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  deleteTravelTemplate: async (id: string) => {
+    return handleFetch(`${API_BASE_URL}/shorts/travel-templates/${id}`, { method: 'DELETE' });
+  },
+
+  travelTemplateFromReference: async (report: Record<string, unknown>, duration?: number) => {
+    return handleFetch(`${API_BASE_URL}/shorts/travel-template-from-reference`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report, duration: duration ?? 30 }),
+    });
+  },
+
+  buildTravelClips: async (data: {
+    image_paths: string[];
+    seconds_each?: number;
+    use_ai?: boolean;
+    provider_id?: string;
+    prompt?: string;
+    seed?: number;
+    effects?: string[];
+    durations?: number[];
+    motion_prompts?: string[];
+    /** 제작설정 mediaFit 그대로: fit / fill / crop(꽉 채우기, cover 크롭) */
+    fit_mode?: string;
+    /** 사진별 cover 크롭 중심 좌우 오프셋 (-0.5~0.5, 0=중앙). 사진 수와 1:1. */
+    anchors?: number[];
+  }) => {
+    return handleFetch(`${API_BASE_URL}/travel/build-clips`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  /** 최종 사진 → 사진별 i2v 프롬프트 (비전 1회, 과금 없음). 클립 직전 호출용. */
+  travelMotionPrompts: async (data: {
+    image_paths: string[];
+    analysis?: Record<string, unknown> | null;
+    hint?: string;
+    provider_id?: string;
+  }) => {
+    return handleFetch(`${API_BASE_URL}/travel/motion-prompts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  /** 무료 Ken Burns 효과 9종 (id+한글라벨). 실패하면 프론트 기본값. */
+  kbEffects: async () => {
+    return handleFetch(`${API_BASE_URL}/travel/kb-effects`, { method: 'GET' });
+  },
+
+  /** 숙소 URL → 사진+숙소 정보 (여기어때·쿠팡트립·네이버호텔). AI 호출 없음. */
+  fetchStayUrl: async (url: string, max_images?: number) => {
+    return handleFetch(`${API_BASE_URL}/travel/fetch-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, max_images: max_images ?? 5 }),
+    });
+  },
+
+  getFootageSources: async () => {
+    return handleFetch(`${API_BASE_URL}/footage/sources`, {});
+  },
+
+  searchFootage: async (params: {
+    source: string;
+    keyword: string;
+    count?: number;
+    browser?: string;
+    cookie?: string;
+    refresh?: boolean;
+  }) => {
+    const q = new URLSearchParams({
+      source: params.source,
+      keyword: params.keyword,
+      count: String(params.count ?? 5),
+      browser: params.browser ?? 'firefox',
+      cookie: params.cookie ?? '',
+      refresh: params.refresh ? 'true' : 'false',
+    });
+    return handleFetch(`${API_BASE_URL}/footage/search?${q.toString()}`, {});
+  },
+
+  resolveFootageLink: async (source: string, url: string, browser = 'firefox', cookie = '') => {
+    return handleFetch(`${API_BASE_URL}/footage/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, url, browser, cookie }),
+    });
+  },
+
+  downloadFootage: async (data: {
+    candidate: Record<string, unknown> | Record<string, never> | object;
+    browser?: string;
+    cookie?: string;
+    max_height?: number;
+    watermark_preset?: string;
+    watermark_override?: Record<string, unknown> | null;
+  }) => {
+    return handleFetch(`${API_BASE_URL}/footage/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  checkFootageCookie: async (browser: string, cookie: string) => {
+    return handleFetch(`${API_BASE_URL}/footage/cookie-check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ browser, cookie }),
+    });
+  },
+
   getPromptTemplate: async (category: string) => {
     return handleFetch(`${API_BASE_URL}/shorts/prompt-template?category=${encodeURIComponent(category)}`, {});
   },
@@ -785,6 +1091,48 @@ export const api = {
 
   renderVideo: async (data: RenderRequest) => {
     return handleFetch(`${API_BASE_URL}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  /** 타임라인 → CapCut 데스크톱 초안. 영상·음성·자막·캡션 자동 포함. */
+  exportCapCut: async (data: {
+    project_name?: string;
+    aspect?: string;
+    fps?: number;
+    scenes?: Array<{
+      clips?: string[];
+      trims?: Record<string, { in: number; out: number | null }>;
+      start?: number;
+      end?: number;
+    }>;
+    srt?: Array<{ text: string; start: number; end: number }>;
+    captions?: Array<{ text: string; start: number; end: number }>;
+    subtitle_style?: {
+      font_size?: number; color?: string; bg_color?: string;
+      stroke_color?: string; stroke_width?: number; text_align?: string;
+      y_offset?: number; border_radius?: string;
+    };
+    caption_style?: {
+      font_size?: number; color?: string; bg_color?: string;
+      stroke_color?: string; stroke_width?: number; text_align?: string;
+      y_offset?: number; border_radius?: string;
+    };
+    media_fit?: 'fit' | 'fill' | 'crop';
+    scene_fits?: Record<number, string>;
+    bg_style?: 'blur' | 'black' | 'color';
+    bg_color?: string;
+    fit_zoom?: number;
+    squeeze?: number;
+    band_layout?: Record<string, unknown>;
+    scene_layouts?: Record<number, { scale: number; x: number; y: number }>;
+    audio_path?: string;
+    bgm_path?: string;
+    bgm_volume?: number;
+  }) => {
+    return handleFetch(`${API_BASE_URL}/export/capcut`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -891,8 +1239,8 @@ export const api = {
     });
   },
 
-  /** 누적 LLM 비용 (모델별 토큰/금액). */
-  getLLMCost: async () => {
+  /** 누적 LLM 비용 (모델별 토큰/금액 + 작업별). */
+  getLLMCost: async (): Promise<LLMCostLedger> => {
     return handleFetch(`${API_BASE_URL}/providers/cost`, { method: 'GET' });
   },
 

@@ -36,6 +36,13 @@ try:
 except ImportError:  # pragma: no cover
     import provider_overrides as _overrides  # type: ignore
 
+# .env.local 을 os.environ 으로 올린다(파일로 키를 관리하는 사용자용).
+try:
+    from . import env_local as _env_local
+except (ImportError, ValueError):  # pragma: no cover
+    import env_local as _env_local  # type: ignore
+_env_local.load_env_local()
+
 
 def _config_dir() -> str:
     # core/ 와 같은 레벨의 config/ 를 찾는다.
@@ -234,7 +241,7 @@ class ProviderRegistry:
             if isinstance(val, str) and val.strip():
                 return val.strip()
         for name in self._key_names(key_env):
-            val = os.environ.get(name)
+            val = os.environ.get(name) or os.environ.get(name.upper())
             if isinstance(val, str) and val.strip():
                 return val.strip()
         return None
@@ -278,7 +285,7 @@ class ProviderRegistry:
             if cfg.get(n) or (cfg.get("image_gen") or {}).get(n):
                 return "settings"
         for n in names:
-            if os.environ.get(n):
+            if os.environ.get(n) or os.environ.get(n.upper()):
                 return "env"
         return "none"
 

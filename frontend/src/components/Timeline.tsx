@@ -1269,9 +1269,9 @@ const Timeline: React.FC<TimelineProps> = ({
                     } else if (rawPath.startsWith('http')) {
                       out = rawPath;
                     } else {
-                      // Normalize path and ensure it starts with /assets/ if it's a relative path
+                      // Normalize path and ensure it starts with /assets/ or /exports/ if relative
                       const normalizedPath = rawPath.replace(/\\/g, '/');
-                      const assetsMatch = normalizedPath.match(/.*(\/assets\/.*)/);
+                      const assetsMatch = normalizedPath.match(/.*(\/(assets|exports)\/.*)/);
                       if (assetsMatch) {
                         out = assetUrl(assetsMatch[1]);
                       } else {

@@ -14,8 +14,22 @@ export interface SubtitlePresetDef {
   animation?: string;
 }
 
+/** 배경 모서리 → CSS border-radius. round는 글자 크기의 35% (렌더와 동일). */
+export function radiusBorder(
+  radius: 'square' | 'round' | 'pill' | undefined,
+  fontPx: number,
+): number {
+  if (radius === 'pill') return 9999;
+  if (radius === 'round') return Math.max(2, Math.round(fontPx * 0.35));
+  return 0;
+}
+
 /** 프리셋을 웹 미리보기용 인라인 스타일로 변환 (외곽선은 가독성을 위해 축소) */
-export function subtitlePreviewStyle(preset: SubtitlePresetDef): CSSProperties {
+export function subtitlePreviewStyle(
+  preset: SubtitlePresetDef,
+  radius: 'square' | 'round' | 'pill' = 'pill',
+  fontPx = 13,
+): CSSProperties {
   const hasStroke = preset.stroke_width > 0 && preset.stroke_color !== 'transparent';
   const hasBg = preset.bg_color !== 'transparent';
   return {
@@ -27,10 +41,15 @@ export function subtitlePreviewStyle(preset: SubtitlePresetDef): CSSProperties {
     whiteSpace: 'nowrap',
     wordBreak: 'keep-all',
     ...(hasStroke
-      ? { WebkitTextStroke: `${Math.min(preset.stroke_width, 1)}px ${preset.stroke_color}` }
+      ? {
+        WebkitTextStroke: `${Math.min(preset.stroke_width, 1.5)}px ${preset.stroke_color}`,
+        // 그려진 글자 뒤로 테두리를 빼면 '흰 글자 + 검정 테두리'가 정상적인
+        // 외곽선이 된다(없으면 획이 글자 안쪽을 먹어бол린다).
+        paintOrder: 'stroke fill',
+      }
       : { textShadow: '0 1px 3px rgba(0,0,0,0.8)' }),
     ...(hasBg
-      ? { backgroundColor: preset.bg_color, padding: '3px 12px', borderRadius: 9999 }
+      ? { backgroundColor: preset.bg_color, padding: '3px 12px', borderRadius: radiusBorder(radius, fontPx) }
       : {}),
   };
 }

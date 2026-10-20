@@ -27,10 +27,10 @@ THIN = [
     "완성입니다. 이대로 차려 먹으면 밥 한 끼 충분해요. 완성. 많이 먹어. 어때?",
 ]
 PER = 9.5
-CPS = 4.5
-TARGET = round(PER * CPS)   # 43
+CPS, _ = sl.resolve_tts_cps(None)     # 제품 상수(제품과 어긋나면 테스트가 조용히 통과한다)
+TARGET = round(PER * CPS)   # TTS 속도 기준 목표
 FLOOR = max(8, round(TARGET * 0.8))
-CAP = max(40, min(240, round(TARGET * sl.CAP_MAX_RATIO)))
+CAP = max(40, min(240, round(TARGET * sl.cap_ratio_for(CPS))))
 
 print("=" * 70)
 print(f"기준: {PER}초 장면, {CPS}자/초, 목표 {TARGET}자, 하한 {FLOOR}자, 상한 {CAP}자")
@@ -76,7 +76,7 @@ grown = sl._expand_short_narrations(
 )
 
 p = captured["p"]
-chk("43자" in p, "목표 글자수가 프롬프트에 들어감")
+chk(f"{TARGET}자" in p, f"목표 글자수({TARGET})가 프롬프트에 들어감")
 chk("앞 문장은 절대 바꾸지 마라" in p, "기존 문장 보존 지시")
 chk("완성 팩트" in p or "확정된 조리 팩트" in p, "확정 팩트 주입")
 chk(" materi" not in p, "플레이스홀더 누출 없음")

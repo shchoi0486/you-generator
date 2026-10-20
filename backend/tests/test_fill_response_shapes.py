@@ -75,6 +75,46 @@ chk(txt == BASE, "형식 오류 시 원본 유지")
 
 print()
 print("=" * 70)
+print("visual 이 문자열/None 인 장면에서도 프롬프트가 죽지 않는가")
+print("=" * 70)
+
+
+def call_shapes():
+    items = [
+        {"section": "HOOK", "speaker": "나레이터",
+         "narration_ko": BASE, "subtitle_ko": "",
+         "visual": {"type": "ai_image", "keyword": "찌개", "description": "a bowl"}},
+        {"section": "PREP", "speaker": "나레이터",
+         "narration_ko": BASE, "subtitle_ko": "",
+         "visual": "김치찌개 클로즈업"},          # 문자열!
+    ]
+    sl._llm_run = lambda p, **k: {"lines": [[1, "냉장고 반포기 김치를 쓰면 더 시원합니다. 뚜껑을 열면 김이 올라와요."]]}
+    thin = [(i, it["narration_ko"]) for i, it in enumerate(items)]
+    try:
+        g = sl._expand_short_narrations(items, thin, target_chars=43, cps=6.09, cap=94,
+                                        topic="김치찌개", duration=60, resolved_axes={})
+        return g, None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+g, err = call_shapes()
+chk(err is None, "visual=문자열 장면에서도 예외 없음", err or "")
+chk(g == 1, "보강까지 정상 동작", f"grown={g}")
+
+# visual 이 아예 없는 경우
+items3 = [{"section": "HOOK", "speaker": "나레이터",
+           "narration_ko": BASE, "subtitle_ko": ""}]
+sl._llm_run = lambda p, **k: {"lines": [[1, "냉장고 반포기 김치를 쓰면 더 시원합니다. 뚜껑을 열면 김이 올라와요."]]}
+try:
+    g3 = sl._expand_short_narrations(items3, [(0, BASE)], target_chars=43, cps=6.09,
+                                     cap=94, topic="t", duration=60, resolved_axes={})
+    chk(g3 == 1, "visual 키가 없어도 동작", f"grown={g3}")
+except Exception as e:
+    chk(False, "visual 키가 없어도 동작", f"{type(e).__name__}: {e}")
+
+print()
+print("=" * 70)
 if fails:
     print(f"실패 {len(fails)}건: {fails}")
     sys.exit(1)
