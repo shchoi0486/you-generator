@@ -111,10 +111,10 @@ payload3 = {
     "captions": [{"text": "상단 캡션", "start": 0.0, "end": 2.0}],
     "subtitle_style": {"font_size": 20, "color": "#FFD76A",
                        "bg_color": "rgba(0,0,0,0.45)", "y_offset": 85,
-                       "border_radius": "pill"},
+                       "border_radius": "pill", "animation": "fade"},
     "caption_style": {"font_size": 20, "color": "#FFD76A",
                       "bg_color": "rgba(0,0,0,0.45)", "y_offset": 12,
-                      "border_radius": "round"},
+                      "border_radius": "round", "animation": "typing"},
     "audio_path": "",
     "bgm_path": "",
 }
@@ -155,7 +155,13 @@ for t in d3.get("tracks", []):
 assert xs and all(abs(v[0]) < 1e-9 for v in xs), xs
 assert sorted(v[0] for v in ys) == [-0.70, 0.76], ys
 assert cc._y_to_cc(0.12) == 0.76 and cc._y_to_cc(0.85) == -0.70
-print("PASS: 자막·캡션 스타일+위치 export")
+# 등장 효과: fade→渐显, typing→打字机 (CapCut material_animations)
+anim_names = set()
+for m in (d3.get("materials") or {}).get("material_animations") or []:
+    for a in m.get("animations") or []:
+        anim_names.add(a.get("name"))
+assert {"渐显", "打字机"} <= anim_names, anim_names
+print("PASS: 자막·캡션 스타일+위치+등장효과 export")
 
 # ── 밴드/핏: CapCut에 넣기 전에 캔버스로 구워지는지 ──
 payload4 = {
@@ -197,4 +203,31 @@ assert fr[bot_y, 540][0] <= 5 and fr[bot_y, 540][1] <= 5 and \
     fr[bot_y, 540][2] >= 250, fr[bot_y, 540]
 assert tuple(int(x) for x in fr[media_y, 540]) != (255, 0, 0), fr[media_y, 540]
 print("PASS: 밴드/미디어핏 캔버스 합성 (상단·하단 밴드 + 크롭 미디어)")
+
+# ── BGM 페이드 인/아웃이 audio_fades 소재로 실리는지 ──
+bgm = os.path.join(TMP, "bgm3s.mp3")
+_sp.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "sine=frequency=440:duration=3", "-q:a", "5", bgm],
+        capture_output=True, check=True)
+payload5 = {
+    "project_name": "__test_fade",
+    "aspect": "9:16 (Shorts)",
+    "fps": 30,
+    "scenes": [{"clips": [img], "trims": {}, "start": 0.0, "end": 3.0}],
+    "srt": [],
+    "captions": [],
+    "audio_path": "",
+    "bgm_path": bgm,
+    "bgm_volume": 0.5,
+    "bgm_fade_in": 0.5,
+    "bgm_fade_out": 1.0,
+}
+out5 = cc.export_to_capcut(payload5)
+assert out5["ok"], out5
+fades = (json.load(open(os.path.join(out5["draft_dir"], "draft_content.json"),
+                        encoding="utf-8")).get("materials") or {}).get("audio_fades") or []
+assert len(fades) == 1, fades
+assert fades[0]["fade_in_duration"] == 500000, fades
+assert fades[0]["fade_out_duration"] == 1000000, fades
+print("PASS: BGM 페이드 인/아웃 export")
 

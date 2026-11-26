@@ -714,15 +714,25 @@ def _make_bg_clip(img_path, duration, target_size, effect_idx, fps, tmpdir, tmp_
                 end = min(end, vclip.duration)
             if start > 0 or end is not None:
                 vclip = vclip.subclipped(start, end) if end is not None else vclip.subclipped(start)
-            if vclip.duration and vclip.duration >= duration:
-                vclip = vclip.subclipped(0, duration)
-            elif vclip.duration and vclip.duration >= duration * 0.34:
+            # 장면 길이에 속도 조절로 맞춘다 (0.5x~2.0x 밴드 안).
+            # 밴드를 벗어나면 속도 대신 freeze-hold: "엄청 빠름/느림"과
+            # "재생됐다가 재재생(루프)"이 동시에 사라진다. 미리보기 rateFor와
+            # 동일 규칙이라 미리본 그대로 렌더된다.
+            _vd = float(vclip.duration or 0)
+            if _vd >= duration and duration > 0:
+                if _vd <= duration * 2.0:
+                    # 길면 최대 2배까지만 빠르게 (잘라내면 미리보기와 달라진다)
+                    vclip = vclip.with_effects(
+                        [vfx.MultiplySpeed(_vd / duration)])
+                else:
+                    vclip = vclip.subclipped(0, duration)
+            elif _vd >= duration * 0.5 and _vd > 0:
                 # 조금 모자라면 이어붙이지 말고 속도를 늦춰 장면 길이에 맞춘다
                 # (모션을 자막 길이에 딱 맞춤 — 사용자 요청).
                 # 루프는 줌이 리셋돼 "중간에 끝나고 반복"으로 보인다.
-                # 느린 배경 움직임이라 최대 3배 느려져도 티가 덜 난다.
+                # 느린 배경 움직임이라 최대 2배 느려져도 티가 덜 난다.
                 vclip = vclip.with_effects(
-                    [vfx.MultiplySpeed(vclip.duration / duration)])
+                    [vfx.MultiplySpeed(_vd / duration)])
             else:
                 # 많이 모자라도 이어붙여 반복하지 말고 마지막 프레임을
                 # 정지해 채운다. 루프는 KB 줌이 리셋돼 "다시 시작"처럼
@@ -739,10 +749,16 @@ def _make_bg_clip(img_path, duration, target_size, effect_idx, fps, tmpdir, tmp_
                               f"{os.path.basename(img_path)} "
                               f"({_have:.1f}s -> {duration:.1f}s)")
                     except Exception as _fe:
-                        print(f"Warning: freeze-fill failed, looping: {_fe}")
-                        import math
-                        n = max(2, math.ceil(duration / (_have or duration)))
-                        vclip = concatenate_videoclips([vclip] * n).subclipped(0, duration)
+                        # freeze 실패해도 루프(이어붙임 반복)는 금지.
+                        # 같은 영상이 두 번 나오는 게 더 나쁘다 (사용자 보고).
+                        # 검정 홀드라도 채운다.
+                        print(f"Warning: freeze-fill failed, black hold: {_fe}")
+                        import numpy as _np
+                        _black = ImageClip(_np.zeros(
+                            (vclip.h or target_size[1], vclip.w or target_size[0], 3)
+                            ).astype("uint8")).with_duration(
+                            max(0.1, duration - _have))
+                        vclip = concatenate_videoclips([vclip, _black])
             vclip = _resize_and_fit(vclip, target_size, duration, layout,
                                       fit_mode=fit_mode, bg_style=bg_style, bg_color=bg_color,
                                       squeeze=_sq)
@@ -827,6 +843,32 @@ def parse_srt(srt_path=None, srt_content=None):
     return subtitles
 
 
+def extend_last_subtitle(subtitles, total_duration, hold=0.35):
+    """마지막 자막을 영상 끝까지 늘린다 (요청 사항).
+
+    왜: TTS는 마지막 문장 끝 + gap 뒤에 오디오가 끝난다. 마지막 자막이
+    그 지점에서 사라지면 영상 끝 0.3~0.5초에 자막 없이 빈 화면이 뜨고,
+    "CTA가 안 보여 끝까지" 같은 인상이 든다. 마지막 자막만 영상 끝까지
+    유지한다(중간 자막은 원래 시간 그대로 — 겹치면 읽기 어렵다).
+    """
+    try:
+        total = float(total_duration or 0)
+    except (TypeError, ValueError):
+        return subtitles
+    if not subtitles or total <= 0:
+        return subtitles
+    last = list(subtitles[-1])
+    try:
+        last_end = float(last[1])
+    except (TypeError, ValueError):
+        return subtitles
+    target = total + max(0.0, float(hold or 0))
+    if last_end >= target - 0.01:
+        return subtitles
+    last[1] = target
+    return subtitles[:-1] + [tuple(last)]
+
+
 def _bg_rgba(value) -> tuple:
     """bg 색 → (r,g,b,a) 튜플. hex 문자열도 받는다."""
     v = _parse_bg_color(value)
@@ -903,6 +945,72 @@ def _ck_char_width(ch, font_size):
             or (0xFF00 <= o <= 0xFFEF) or (0x3000 <= o <= 0x303F):
         return font_size * 1.0
     return font_size * 0.55
+
+
+def _subtitle_uniform_size(texts, *, font_size, wrap_w, limit_w, min_fs=12,
+                            stroke_width=0.0, bg_margin=(0, 0),
+                            font=None, color="white", stroke_color="black",
+                            text_align="center", bg_color=None):
+    """전체 자막의 균일 폰트 크기 — 실제 폰트 실측 기반.
+
+    왜 실측인가: 글자 폭 추정(_ck_char_width)은 텍스트마다 오차가 다르다
+    (실측: 한글 위주 0.90~0.94, 숫자·영어 섞이면 더 벌어진다). 추정으로 균일
+    크기를 정한 뒤 항목별로 실측 클램프를 다시 걸면 '짧은 문장은 그대로,
+    긴 문장만 축소'되어 크기가 제각각이 된다(사용자 보고).
+    그래서 여기서 '실제 폰트로 렌더해 잰 폭'으로 모든 항목이 들어갈 수 있는
+    단일 크기를 구한다. 그 크기면 어떤 항목도 추가로 축소되지 않는다.
+    """
+    try:
+        fs0 = max(int(min_fs), int(font_size))
+    except (TypeError, ValueError):
+        fs0 = int(min_fs)
+    texts = [t for t in (texts or []) if (t or "").strip()]
+    if not texts:
+        return fs0
+    if not font:
+        # 폰트 없으면 추정치로 폴백(예전 동작).
+        sizes = []
+        for t in texts:
+            lines = _wrap_keep_all(t, fs0, wrap_w, max_lines=1)
+            est = sum(_ck_char_width(c, fs0) for c in lines.replace("\n", ""))
+            est += float(stroke_width or 0) * 2 + (bg_margin[0] if bg_margin else 0) * 2
+            if est <= 0:
+                continue
+            sizes.append(max(int(min_fs), int(fs0 * min(1.0, float(limit_w) / est))))
+        return min(sizes) if sizes else fs0
+
+    from moviepy import TextClip as _TC
+
+    def _real_width(t: str, fs: int) -> float:
+        """실제 폰트로 렌더한 폭(px). 실패하면 0."""
+        lines = _wrap_keep_all(t, fs, wrap_w, max_lines=1)
+        if not lines:
+            return 0.0
+        try:
+            clip = _TC(text=lines, font=font, font_size=int(fs), color=color,
+                       stroke_color=stroke_color, stroke_width=stroke_width,
+                       method="label", text_align=text_align or "center")
+        except Exception:
+            return 0.0
+        try:
+            return float(getattr(clip, "w", 0) or 0)
+        finally:
+            try:
+                clip.close()
+            except Exception:
+                pass
+
+    # 가장 넓은 항목이 기준이 된다. 비율(선형)으로 필요한 크기를 역산한다.
+    need = fs0
+    for t in texts:
+        w = _real_width(t, fs0)
+        if w <= 0:
+            continue
+        if w > limit_w:
+            scaled = int(fs0 * float(limit_w) / w)
+            need = min(need, max(int(min_fs), scaled))
+    return need
+
 
 
 def _wrap_keep_all(text, font_size, max_width, max_lines=2):
@@ -1528,6 +1636,17 @@ def assemble_final_video(
                     bgm = bgm.with_duration(total_duration).fx(vfx.loop)
                 else:
                     bgm = bgm.subclipped(0, total_duration)
+                # BGM 페이드 인/아웃 (초). 타임라인보다 길게 잡지 않는다.
+                _fade_in = max(0.0, float(audio_edit.get('bgm_fade_in') or 0))
+                _fade_out = max(0.0, float(audio_edit.get('bgm_fade_out') or 0))
+                if _fade_in > 0 or _fade_out > 0:
+                    from moviepy.audio.fx import AudioFadeIn, AudioFadeOut
+                    _fx = []
+                    if _fade_in > 0:
+                        _fx.append(AudioFadeIn(min(_fade_in, total_duration / 2)))
+                    if _fade_out > 0:
+                        _fx.append(AudioFadeOut(min(_fade_out, total_duration / 2)))
+                    bgm = bgm.with_effects(_fx)
                 audio_clips.append(bgm)
 
             # SFX 추가
@@ -1857,6 +1976,8 @@ def assemble_final_video(
         
         if show_subtitles and has_subtitle_input and has_srt_source:
             subtitles = parse_srt(srt_path=srt_path, srt_content=edited_srt)
+            # 마지막 자막은 영상 끝까지 유지 (끝에 빈 화면이 안 뜨게).
+            subtitles = extend_last_subtitle(subtitles, total_duration)
 
             # [수정] get_compatible_font 는 아래 모듈 레벨 정의로 옮겼다.
             # 여기 중첩 정의돼 있어서 스티커 오버레이(자막 없는 렌)에서 NameError가 났다.
@@ -1882,8 +2003,35 @@ def assemble_final_video(
             # 텍스트 줄바꿈 함수 (어절 경계에서 끊고, 외톨이 1어절 뒷줄 방지)
             def wrap_text(text, font_size, max_width):
                 # 어절 단위(keep-all) 공용 구현으로 위임 (한글 전각폭 + 외톨이 해소).
-                # 2줄을 넘으면 어절을 쪼개지 않고 폰트를 줄여 맞춘다 -> 의미 단위 보존.
-                return _wrap_keep_all(text, font_size, max_width, max_lines=2)
+                # 자막은 한 줄 고정: 음성 호흡에 맞춰 한 줄씩 바뀌므로,
+                # 길면 줄을 늘리지 않고 폰트를 줄여 맞춘다 -> 의미 단위 보존.
+                return _wrap_keep_all(text, font_size, max_width, max_lines=1)
+
+            # 전 항목 균일 크기: 항목별 shrink는 긴 항목만 작아져서 크기가 들쭉날쭉
+            # 보인다. 전 항목 fit 크기 중 최소값을 구해 전 구간 같은 크기로 그린다.
+            # (한 항목이라도 비정상적으로 길면 전체가 작아지니 12자 상한 분할이 전제)
+            try:
+                _sub_scale = target_size[1] / 1080.0
+                _sub_base = max(16, min(int(style_config['font_size'] * _sub_scale), 160))
+                _sub_mx0 = max(8, int(_sub_base * 0.6))
+                _sub_my0 = max(4, int(_sub_base * 0.25))
+                _sub_sw0 = max(0.0, round(float(style_config.get('stroke_width', 0) or 0)
+                                          * _sub_scale, 2))
+            except (TypeError, ValueError):
+                _sub_base, _sub_mx0, _sub_my0, _sub_sw0 = 20, 12, 5, 0.0
+            _sub_uniform_fs = _subtitle_uniform_size(
+                [t for _, _, t in subtitles],
+                font_size=_sub_base, wrap_w=target_size[0] * 0.8,
+                limit_w=target_size[0] * 0.88, min_fs=12,
+                stroke_width=_sub_sw0,
+                bg_margin=((_sub_mx0, _sub_my0)
+                           if style_config.get('bg_color') else (0, 0)),
+                # 실측 기반이라 실제 폰트를 넘겨야 한다 (추정 오차로
+                # 항목별 크기가 갈리는 문제의 근본 해결).
+                font=style_config['font'],
+                color=style_config['color'],
+                stroke_color=style_config['stroke_color'],
+                text_align=style_config.get('text_align', 'center') or 'center')
 
             for s_idx, (start, end, text) in enumerate(subtitles):
                 if progress_callback and len(subtitles) > 0:
@@ -1904,11 +2052,9 @@ def assemble_final_video(
                 # 프리셋 font_size는 '미리보기 px'(1080p 기준) 값이므로
                 # 그대로 두고 높이 비율로만 스케일한다. 예전처럼 0.6을 곱하면
                 # 렌더가 미리보기보다 훨씬 작아져 제작 설정과 다르게 보인다.
+                # 균일 크기(_sub_uniform_fs)를 쓴다: 위에서 전 항목 최소값으로 고정.
                 scale_factor = target_size[1] / 1080.0
-                actual_font_size = int(style_config['font_size'] * scale_factor)
-
-                # 가독성 하한/상한 (비례 결과를 깨지 않는 범위에서만)
-                actual_font_size = max(16, min(actual_font_size, 160))
+                actual_font_size = _sub_uniform_fs
 
                 # 테두리 두께도 폰트와 같은 비율로 키운다. 그대로 두면
                 # 1080p에서 폰트만 커져 미리보기보다 테두리가 얇아 보인다.
@@ -1952,8 +2098,10 @@ def assemble_final_video(
                     )
                     # 실패 시 예비 옵션
                     txt_clip = TextClip(**_sub_kwargs).with_duration(duration).with_start(start)
-                # 실측 클램프: 추정치와 실폭이 다르면 화면 밖으로 나간다.
-                # 타겟폭 88%로 묶어 좌우 여유를 남긴다 (무조건 안).
+                # 균일 크기가 이미 '모든 항목이 들어가는' 크기로 계산됐으므로
+                # 여기서 다시 항목별로 축소하면 크기가 제각각이 된다(사용자 보고).
+                # 그래서 클램프는 '화면 밖으로 나가는 것'만 막는 안전망으로만 쓴다:
+                # 균일 크기와 같은 크기에서 넘치면 그 항목만 살짝 줄인다.
                 try:
                     _fit_clip, _fit_fs = _fit_label_clip(
                         wrapped_text, font=style_config['font'],
@@ -1969,6 +2117,11 @@ def assemble_final_video(
                         limit_w=target_size[0] * 0.88, min_fs=12)
                     if _fit_clip is not None:
                         txt_clip = _fit_clip
+                        if _fit_fs != actual_font_size:
+                            # 균일 크기를 못 지킨 항목 — 드물어야 한다.
+                            print(f"DEBUG: subtitle overflow shrink "
+                                  f"({actual_font_size} → {_fit_fs}): "
+                                  f"{text[:24]}")
                 except Exception as _fe:
                     print(f"Warning: subtitle fit failed: {_fe}")
                 # y_offset = 중앙 기준 (에디터 미리보기와 동일 앵커): 클립 높이 절반 보정

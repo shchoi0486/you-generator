@@ -222,6 +222,28 @@ def _cc_border(style: dict, canvas_h: int):
         return None
 
 
+# 우리 미리보기/렌더의 등장 효과 → CapCut TextIntro 프리셋.
+# (CapCut 프리셋 이름은 중국어 리소스명 그대로 쓴다.)
+_CC_INTRO = {
+    "fade": "渐显",
+    "slide": "向上滑动",
+    "typing": "打字机",
+    "pulse": "弹入",
+}
+
+
+def _cc_add_anim(seg, animation, dur_us: int) -> None:
+    """fade/slide/typing/pulse를 CapCut 등장 애니메이션으로 내보낸다."""
+    try:
+        from pycapcut.metadata import TextIntro
+        name = _CC_INTRO.get(str(animation or "none").lower())
+        if not name:
+            return
+        seg.add_animation(TextIntro[name], min(500000, max(100000, dur_us)))
+    except Exception:
+        pass
+
+
 def _y_to_cc(y_frac: float) -> float:
     """에디터 y%(0=위·중앙 앵커) → CapCut 정규화 위치.
     CapCut은 -1~1, 중앙 0, Y 위쪽이 + (독립 소스 3곳 일치).
@@ -705,6 +727,14 @@ def export_to_capcut(payload: dict) -> dict:
                 Timerange(0, play_us),
                 volume=float(vol if vol is not None else 1.0),
             )
+            if key == "bgm_path":
+                # BGM 페이드 인/아웃 (CapCut audio_fades 소재).
+                _fi = max(0.0, float(payload.get("bgm_fade_in") or 0))
+                _fo = max(0.0, float(payload.get("bgm_fade_out") or 0))
+                if _fi > 0 or _fo > 0:
+                    _play_s = play_us / SEC
+                    seg.add_fade(int(min(_fi, _play_s / 2) * SEC),
+                                 int(min(_fo, _play_s / 2) * SEC))
             script.add_segment(seg, track_name)
             n_audio += 1
         except Exception as ae:
@@ -716,6 +746,23 @@ def export_to_capcut(payload: dict) -> dict:
     n_subs = 0
     srt_items = [it for it in (payload.get("srt") or [])
                  if str(it.get("text") or "").strip()]
+    # 마지막 자막은 영상 끝까지 유지 (CapCut 타임라인 끝에 빈 구간이 안 뜨게).
+    if srt_items:
+        try:
+            _total = float(payload.get("total_duration") or 0) or 0.0
+            if _total <= 0:
+                _sc = payload.get("scenes") or []
+                if _sc:
+                    _total = max((float(sc.get("end") or 0) for sc in _sc), default=0.0)
+            if _total > 0:
+                _last = srt_items[-1]
+                _le = float(_last.get("end") or 0)
+                if _le < _total - 0.01:
+                    _last = dict(_last)
+                    _last["end"] = _total + 0.35
+                    srt_items = srt_items[:-1] + [_last]
+        except (TypeError, ValueError):
+            pass
     if srt_items:
         try:
             _ss = payload.get("subtitle_style") or {}
@@ -751,9 +798,15 @@ def export_to_capcut(payload: dict) -> dict:
                                         bold=True,
                                         color=sub_rgb,
                                         align=_cc_align(_ss.get("text_align")),
-                                        auto_wrapping=True),
+                                        # auto_wrapping=True 면 CapCut이 이 요소를
+                                        # "자막(subtitle)" 타입으로 묶어 한 세트로
+                                        # 관리한다(요청: 요소별 분리 편집).
+                                        # False 면 개별 "text" 요소가 된다.
+                                        auto_wrapping=False,
+                                        max_line_width=0.88),
                         border=_cc_border(_ss, h),
                         background=bg)
+                    _cc_add_anim(seg, _ss.get("animation"), dur_us)
                     _set_static_pos(seg, 0.0, sub_y, dur_us)
                     script.add_segment(seg, "subtitle")
                     n_subs += 1
@@ -800,9 +853,13 @@ def export_to_capcut(payload: dict) -> dict:
                                         bold=True,
                                         color=cap_rgb,
                                         align=_cc_align(_cs.get("text_align")),
-                                        auto_wrapping=True),
+                                        # 하단과 동일 — CapCut에서 개별 요소로
+                                        # 분리되어 각각 편집된다.
+                                        auto_wrapping=False,
+                                        max_line_width=0.88),
                         border=_cc_border(_cs, h),
                         background=bg)
+                    _cc_add_anim(seg, _cs.get("animation"), dur_us)
                     _set_static_pos(seg, 0.0, cap_y, dur_us)
                     script.add_segment(seg, "captions")
                     n_caps += 1
