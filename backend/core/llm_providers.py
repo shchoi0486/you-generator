@@ -303,6 +303,12 @@ class GeminiAdapter:
             raise LLMError(f"Gemini 클라이언트 실패: {e}")
         try:
             resp = model.generate_content(parts, config=cfg or None)
+            # TODO(백로그): google-genai SDK가 "Direct use of automatic function
+            # calling (AFC) in Models.generate_content is not recommended"
+            # deprecation 경고를 낸다(실측: /travel/analyze-images 호출 로그).
+            # 현재는 무해하지만 다음 메이저에서 에러가 될 수 있으니 Chat
+            # 세션(AFC→Chat.send_message) 또는 새 tool-config API로 이전.
+            # 2026-11 기준 미조치 — SDK 업데이트 시 우선 확인.
         except Exception as e:
             msg = str(e)
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg:

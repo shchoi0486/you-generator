@@ -1,6 +1,7 @@
 import React from 'react';
 import { FileText, Clock, ChevronRight } from 'lucide-react';
 import { type AppContent, type Article, type ScriptItem } from '../services/api';
+import { sectionKindOf, KIND_META, type SceneKind } from '../constants/sectionMeta';
 
 interface Step2ReviewProps {
   article: Article | null;
@@ -154,15 +155,57 @@ const Step2Review: React.FC<Step2ReviewProps> = ({
                 )}
               </div>
             )}
-            {content.scenes.map((scene, idx) => (
-              <div key={idx} className="bg-white rounded-xl p-3.5 border border-gray-100 hover:border-indigo-100 transition-all shadow-sm space-y-2.5">
+            {(() => {
+              // 구조 개요: 연속된 같은 역할 장면을 하나의 칩으로 뭉친다 (HOOK → BODY → CTA)
+              const merged = content.scenes.reduce<{ kind: SceneKind; count: number }[]>((acc, scene) => {
+                const kind = sectionKindOf(scene.section);
+                const prev = acc[acc.length - 1];
+                if (prev && prev.kind === kind) prev.count += 1;
+                else acc.push({ kind, count: 1 });
+                return acc;
+              }, []);
+              if (merged.length === 0) return null;
+              const lastKind = merged[merged.length - 1].kind;
+              const firstKind = merged[0].kind;
+              return (
+                <div className="rounded-xl px-4 py-2.5 border border-gray-100 bg-white flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest"> 구조</span>
+                  {merged.map((g, i) => (
+                    <React.Fragment key={i}>
+                      {i > 0 && <span className="text-gray-300 text-xs font-black">→</span>}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border border-transparent ${KIND_META[g.kind].badge}`}>
+                        {KIND_META[g.kind].title.replace(/\s*\(.*\)\s*/g, '')} ×{g.count}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                  {firstKind !== 'hook' && (
+                    <span className="text-[10px] font-bold text-rose-500">· 첫 장면이 훅이 아님</span>
+                  )}
+                  {lastKind !== 'cta' && (
+                    <span className="text-[10px] font-bold text-emerald-600">· 마지막이 행동 유도로 끝나지 않음</span>
+                  )}
+                </div>
+              );
+            })()}
+            {content.scenes.map((scene, idx) => {
+              const kind = sectionKindOf(scene.section);
+              const isFirstOfGroup = idx === 0 || sectionKindOf(content.scenes[idx - 1].section) !== kind;
+              return (
+              <React.Fragment key={idx}>
+                {isFirstOfGroup && (
+                  <div className={`rounded-xl px-3.5 py-2 border space-y-0.5 ${KIND_META[kind].soft}`}>
+                    <p className={`text-xs font-black ${KIND_META[kind].titleColor}`}>{KIND_META[kind].title}</p>
+                    <p className="text-[11px] text-gray-600 font-medium leading-relaxed">{KIND_META[kind].hint}</p>
+                  </div>
+                )}
+              <div className="bg-white rounded-xl p-3.5 border border-gray-100 hover:border-indigo-100 transition-all shadow-sm space-y-2.5">
                 <div className="flex items-center justify-between border-b border-gray-50 pb-1.5">
                   <div className="flex items-center gap-3">
                     <span className="px-2 py-0.5 bg-indigo-600 text-white rounded-full text-[10px] font-black uppercase tracking-wider">
                       Scene {idx + 1}
                     </span>
                     {scene.section && (
-                      <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded-full text-[10px] font-black uppercase tracking-wider">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${KIND_META[kind].badge}`}>
                         {scene.section}
                       </span>
                     )}
@@ -264,7 +307,7 @@ const Step2Review: React.FC<Step2ReviewProps> = ({
                           setContent({ ...content, scenes: newScenes });
                         }}
                         className="w-full bg-purple-50/30 border border-purple-100 rounded-lg p-2.5 text-xs text-gray-600 font-medium leading-relaxed focus:ring-2 focus:ring-purple-500/5 focus:border-purple-500 outline-none resize-none h-23 custom-scrollbar transition-all"
-                        placeholder="이미지/비디오 생성을 위한 프롬프트를 입력하세요..."
+                        placeholder={kind === 'body' ? '이미지/비디오 생성을 위한 프롬프트를 입력하세요...' : `영상 프롬프트: ${KIND_META[kind].placeholder}`}
                       />
                     )}
                   </div>
@@ -285,7 +328,9 @@ const Step2Review: React.FC<Step2ReviewProps> = ({
                   />
                 </div>
               </div>
-            ))}
+              </React.Fragment>
+            );
+            })}
           </div>
         </div>
       )}

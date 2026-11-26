@@ -1734,7 +1734,13 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
        - 섹션 태그는 분류용 표식일 뿐이다. HOOK 다음에 곧바로 STEP이 와도 된다.
          실제로 사람이 읽는 대본의 서술 순서는 아래 [최종 적용] 블록의 '서술 순서'를 따른다.
     4. visual.keyword는 반드시 한국어 명사구(예: "된장찌개 끓는 냄비")로 장면 주제를 설명하고,
-       description은 영어 B-roll 묘사(AI 생성용). keyword에 'blank sign'이나 이미지 지시어를 쓰지 마라.
+       description은 영어 B-roll 묘사(AI 생성용)로 쓰되, section의 비주얼 역할을 반드시 이행한다:
+       - HOOK: 첫 3초 스크롤을 멈추는 임팩트 비주얼 1컷. 완성품/반전/충격 요소의 돌출 클로즈업,
+         강한 대비, 다이나믹 앵글. 인사·도입 컷, 미래망원 풍경 컷 금지.
+       - BODY(INGREDIENTS/MAIN/SECRET_TIP/PLATING 등): 한 컷 한 정보 전달 비주얼(재료, 손동작, 비포/애프터).
+       - CTA: 행동 유도 비주얼 1컷. 저장/팔로우 버튼 아이콘이 빛나며 강조되는 컷,
+         따뜻한 마무리 정지 프레임 느낌. 조리 과정으로 끝내는 비주얼 금지.
+       keyword에 'blank sign'이나 이미지 지시어를 쓰지 마라.
     5. 간판·자막 문구를 읽을 수 있게 쓰지 마라 (필요시 description 안에서만 blank sign으로 묘사).
     6. visual 안에 용도별 2개 필드를 반드시 채워라 (빈 문자열 금지):
        - stock_query: Pexels 스톡 검색용 영문 키워드 2~3개 (짧은 명사 위주, 예: "melting cheese").
@@ -1759,7 +1765,7 @@ def create_from_pattern(reference_summary, new_topic, duration=40, category="rec
           "subtitle_ko": "배달비 3천원 절약! 10분 완성",
           "sfx": "치즈 늘어나는 소리",
           "duration_sec": 5,
-          "visual": {{"type": "ai_image", "keyword": "한국어 키워드", "description": "English B-roll prompt", "stock_query": "melting cheese", "filming_guide": "팬 위 치즈를 클로즈업으로 2초간 촬영"}}
+          "visual": {{"type": "ai_image", "keyword": "한국어 키워드", "description": "steaming bowl extreme close-up, high contrast hero shot, dark moody background", "stock_query": "melting cheese", "filming_guide": "팬 위 치즈를 클로즈업으로 2초간 촬영"}}
         }}
       ]
     }}

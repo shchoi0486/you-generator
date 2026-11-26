@@ -366,7 +366,7 @@ def _is_action_driven_scene(text):
     return any(token in lower_text for token in english_tokens) or any(token in text for token in korean_tokens)
 
 
-def _build_recipe_sd_prompt(description, keyword, style, mood="", model="", category="recipe"):
+def _build_recipe_sd_prompt(description, keyword, style, mood="", model="", category="recipe", section=""):
     """요리/레시피 장면용 SD 계열 프롬프트.
 
     뉴스용 빌더와 분리한 이유
@@ -377,6 +377,12 @@ def _build_recipe_sd_prompt(description, keyword, style, mood="", model="", cate
     손은 허용하되 '잘못된 손' 만 금지한다. 6개 이하의 손가락, 뒤틀린 손가락 같은
     AI 특유의 손 깨짐만 막는다.
     """
+    sec = normalize_section(section)
+    sec_suffix = (
+        ", " + SECTION_VISUAL[sec]
+        if sec and SECTION_VISUAL.get(sec)
+        else ""
+    )
     desc = _clean_prompt_text(description)
     kw = _clean_prompt_text(keyword)
     if not desc:
@@ -401,7 +407,7 @@ def _build_recipe_sd_prompt(description, keyword, style, mood="", model="", cate
     style_prefix = f"({style}), " if style else ""
     mood_suffix = f", {mood}" if mood and mood.lower() not in f"{desc} {kw}".lower() else ""
     positive = (f"{style_prefix}{desc}, subject or location: {kw}, {framing}"
-                f"{mood_suffix}, photorealistic food photography, realistic texture, "
+                f"{mood_suffix}{sec_suffix}, photorealistic food photography, realistic texture, "
                 f"high detail, natural color")
 
     # 손은 허용. 형태가 깨진 손과 텍스트만 금지한다.
@@ -631,7 +637,40 @@ def normalize_visual_category(cat):
     return "news"
 
 
-def _build_flux_prose_prompt(description, keyword="", style="", family="flux", category="news", mood=""):
+# ── 섹션(후크/본문/CTA) → 비주얼 방향 ───────────────────────
+# scene.section(HOOK/INGREDIENTS/MAIN/CTA...)는 대본 구조 표식이지만, 이전까지는
+# 이미지 생성 프롬프트에 전혀 반영되지 않았다(실측: refine_ai_prompt 호출부에
+# section 인자가 아예 없었다). 그래서 훅 장면과 CTA 장면이 똑같은 B-roll 산문으로
+# 생성돼 훅이 임팩트 없이 시작됐다. 여기서 섹션 → 비주얼 지시를 매핑해
+# 모델별 빌더(flux/gemini/recipe/레거시)에 끼워 넣는다.
+_SEC_NORMALIZE = {
+    "HOOK": "hook", "INTRO": "hook", "OPENING": "hook", "TEASE": "hook",
+    "BRIDGE": "bridge", "TRANSITION": "bridge",
+    "CTA": "cta", "OUTRO": "cta", "ENDING": "cta", "CLOSING": "cta",
+}
+
+SECTION_VISUAL = {
+    "hook": ("scroll-stopping impact shot, bold extreme close-up, high contrast, "
+             "dynamic camera angle, immediate attention grabbing"),
+    "bridge": ("anticipation shot, camera push-in toward the subject, "
+               "expectation building mood"),
+    "cta": ("conclusive call-to-action mood, warm clean final frame, "
+            "calm steady composition"),
+    # 본문(INGREDIENTS/MAIN/DEMO/BENEFIT/PRODUCT/SPOT/...)은 정보 전달이 임무라
+    # 카테고리 기본 동작을 유지한다(부스터 없음 — 수정 범위 최소화).
+    "body": "",
+}
+
+
+def normalize_section(section):
+    """scene.section 태그 → hook/bridge/body/cta/''(무표기). 영어 태그 대소문자 무관."""
+    s = (section or "").strip().upper()
+    if not s:
+        return ""
+    return _SEC_NORMALIZE.get(s, "body")
+
+
+def _build_flux_prose_prompt(description, keyword="", style="", family="flux", category="news", mood="", section=""):
     """FLUX / SDXL-Turbo용 짧은 산문 프롬프트 (주제 우선, 60단어 이하)."""
     text = " ".join(str(description or "").replace("\n", " ").split())
 
@@ -699,6 +738,12 @@ def _build_flux_prose_prompt(description, keyword="", style="", family="flux", c
     if mb and mb.lower() not in text.lower():
         text = f"{text}, {mb}" if text else mb
 
+    # 4e. 섹션 부스터 (HOOK/CTA 같은 구조 표식을 비주얼 방향에 1회 반영)
+    sec = normalize_section(section)
+    sb = SECTION_VISUAL.get(sec, "")
+    if sb and sb.lower() not in text.lower():
+        text = f"{text}, {sb}" if text else sb
+
     # 4b. 간판/전광판 등 문자 위험 요소가 있으면 blank 명시 (긍정 서술)
     #     Nano Banana는 인용된 짧은 문구까지만 허용, 그 외는 전부 blank
     text_has_risk = re.search(TEXT_RISK_PATTERN, text, flags=re.IGNORECASE) is not None
@@ -736,7 +781,7 @@ def _build_flux_prose_prompt(description, keyword="", style="", family="flux", c
     return prompt.strip()
 
 
-def _build_gemini_prompt(description, keyword="", style="", category="news", mood=""):
+def _build_gemini_prompt(description, keyword="", style="", category="news", mood="", section=""):
     """Nano Banana용 프롬프트 (공식 가이드: 산문 + 짧은 인용문구 + 폰트 지정, 90단어 이하).
 
     Nano Banana 2는 한글 포함 다국어 렌더링이 되므로, description에 이미
@@ -768,6 +813,11 @@ def _build_gemini_prompt(description, keyword="", style="", category="news", moo
     mb = mood_booster(mood)
     if mb and mb.lower() not in " ".join(segments).lower():
         segments.append(mb)
+    # 섹션 부스터 (HOOK/CTA 구조 표식 → 비주얼 방향)
+    sec = normalize_section(section)
+    sb = SECTION_VISUAL.get(sec, "")
+    if sb and sb.lower() not in " ".join(segments).lower():
+        segments.append(sb)
     # 짧은 인용문구는 폰트 지정과 함께 유지 (25자 이하만)
     for q in quoted[:2]:
         segments.append(f'a sign reading "{q}" in bold sans-serif, high contrast')
@@ -784,8 +834,9 @@ def _build_gemini_prompt(description, keyword="", style="", category="news", moo
     return prompt.strip()
 
 
-def refine_ai_prompt(description, keyword="", style="", model="", category="news", mood=""):
+def refine_ai_prompt(description, keyword="", style="", model="", category="news", mood="", section=""):
     category = normalize_visual_category(category)
+    section = normalize_section(section)
     style_prompt_prefix = f"({style}), " if style else ""
     mood_text = mood_booster(mood)
     
@@ -813,9 +864,11 @@ def refine_ai_prompt(description, keyword="", style="", model="", category="news
     # 구형 태그 조립 경로(아래)는 local_sd/horde/zimage 전용으로 유지.
     family = resolve_model_family(model)
     if family in ("flux", "turbo"):
-        return _build_flux_prose_prompt(description, keyword, style, family=family, category=category, mood=mood)
+        return _build_flux_prose_prompt(description, keyword, style, family=family, category=category, mood=mood, section=section)
     if family == "gemini":
-        return _build_gemini_prompt(description, keyword, style, category=category, mood=mood)
+        return _build_gemini_prompt(description, keyword, style, category=category, mood=mood, section=section)
+
+    section_suffix = (", " + SECTION_VISUAL[section]) if section and SECTION_VISUAL.get(section) else ""
 
     # ── 레시피/요리 전용 경로 ───────────────────────────────────
     # 아래는 전부 뉴스 브리핑용으로 작성된 코드라 요리에 그대로 쓰면 말이 안 된다
@@ -827,7 +880,7 @@ def refine_ai_prompt(description, keyword="", style="", model="", category="news
     #   4) flux 분기에 'South Korean flag, Seoul city background' → 부엌에 기가 게 건다
     if category == "recipe":
         return _build_recipe_sd_prompt(description, keyword, style, mood=mood_text,
-                                       model=model, category=category)
+                                       model=model, category=category, section=section)
 
 
     # [수정] 뉴스룸 억제 구문도 부정어 대신 긍정어(풍경/사물 집중)로 변경 
@@ -929,9 +982,9 @@ def refine_ai_prompt(description, keyword="", style="", model="", category="news
 
     mood_suffix = f", {mood_text}" if mood_text and mood_text.lower() not in broll_scene_prompt.lower() else ""
     if is_flux:
-        refined = f"{flux_text_suppression}, {style_prompt_prefix}{broll_scene_prompt}, {korean_identity_boost}, {quality_boost}{mood_suffix}"
+        refined = f"{flux_text_suppression}, {style_prompt_prefix}{broll_scene_prompt}, {korean_identity_boost}, {quality_boost}{mood_suffix}{section_suffix}"
     else:
-        refined = f"{style_prompt_prefix}{broll_scene_prompt}, {korean_identity_boost}, {quality_boost}{mood_suffix}"
+        refined = f"{style_prompt_prefix}{broll_scene_prompt}, {korean_identity_boost}, {quality_boost}{mood_suffix}{section_suffix}"
 
     return f"{refined} --no {negative_prompt}"
 
@@ -1603,8 +1656,9 @@ def download_visual_content(scene, index, output_dir=None, cancel_check=None):
     elif img_conf.get('use_cloudflare', False): model_type = "cloudflare"
     elif img_conf.get('use_local_sd', False): model_type = "local_sd"
     elif img_conf.get('use_ai_horde', False): model_type = "horde"
-    
-    refined_prompt = refine_ai_prompt(prompt_base, keyword, model=model_type)
+
+    refined_prompt = refine_ai_prompt(prompt_base, keyword, model=model_type,
+                                      section=scene.get('section', '') or '')
 
     if img_conf.get('use_zimage', False):
         path = os.path.join(bg_dir, f"bg_{index}_zimage.jpg")
@@ -1778,7 +1832,9 @@ async def generate_scene_candidates(scene, index, project_id="default", ai_count
         for i in range(ai_count):
             if cancel_check and cancel_check():
                 raise InterruptedError("User requested cancellation")
-            refined = refine_ai_prompt(description, keyword, style, model=selected_ai_model, category=vcat, mood=scene.get('mood', ''))
+            # section(HOOK/CTA 등 구조 표식)을 비주얼 방향에 반영한다.
+            refined = refine_ai_prompt(description, keyword, style, model=selected_ai_model, category=vcat,
+                                       mood=scene.get('mood', ''), section=scene.get('section', '') or '')
             ai_key = media_cache.make_key(selected_ai_model, refined, width, height)
             if use_cache and not refresh:
                 hit = media_cache.get("ai", ai_key)
