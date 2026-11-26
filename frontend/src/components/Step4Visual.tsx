@@ -73,6 +73,11 @@ interface Step4VisualProps {
   templateId?: string;
   /** URL에서 가져온 숙소 사진 풀 (서버 /assets URL). 장면 사진 바꾸기용 */
   travelPool?: Array<{ url: string; alt?: string }>;
+  /** 1단계 이미지 분석 결과 (프롬프트 재사용) */
+  travelAnalysis?: Record<string, unknown> | null;
+  /** 1단계에서 담은 사진들 (분석 여부·서버 경로 대조용) */
+  travelPhotos?: Array<{ serverPath?: string; serverUrl?: string; analyze?: boolean }>;
+  travelHint?: string;
   /** 제작설정 미디어 맞춤 (fit / fill / crop). 여행 무료 클립에 전달 */
   mediaFit?: string;
 }
@@ -115,6 +120,9 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
   setExtraMedia,
   templateId,
   travelPool,
+  travelAnalysis,
+  travelPhotos,
+  travelHint,
   mediaFit,
 }) => {
   const isShop = templateId === 'shop_short';
@@ -840,7 +848,7 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                       <p className="text-[10px] text-gray-400 truncate flex-1 min-w-0 font-medium">
                         {scene.description}
                       </p>
-                      {hasVisual && !fetchingIndices.has(`${idx}-ai`) && !fetchingIndices.has(`${idx}-search`) && (() => {
+                        {hasVisual && !fetchingIndices.has(`${idx}-ai`) && !fetchingIndices.has(`${idx}-search`) && (() => {
                         const urls = selectedVisuals[idx] || [];
                         const vidCount = urls.filter((u) => /\.(mp4|webm|mov)(\?|$)/i.test(u)).length;
                         const imgCount = urls.length - vidCount;
@@ -853,11 +861,24 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                         const per = urls.length > 0 && dur > 0 ? dur / urls.length : 0;
                         const minNeed = vidCount > 0 ? 1.5 : 2.5;
                         const tooShort = urls.length > 1 && per > 0 && per < minNeed;
+                        // 다른 장면에서도 쓰는 URL이 있으면 표시 (같은 영상 반복 방지)
+                        const dupScenes = [...new Set(
+                          Object.entries(selectedVisuals || {}).flatMap(([si, arr]) =>
+                            Number(si) === idx ? [] : (arr || []).filter((u) => urls.includes(u)).map(() => Number(si))),
+                        )].sort((a, b) => a - b);
                         return (
                           <span className="flex items-center gap-1 shrink-0 ml-auto" title={urls.length > 1 && dur > 0 ? `씬 ${dur.toFixed(1)}초 ÷ ${urls.length}개 = 클립당 ${per.toFixed(1)}초` : label}>
                             <span className="text-[9px] font-black text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-md px-1 py-px whitespace-nowrap">
                               {label}{urls.length > 1 && per > 0 ? ` · 각 ${per.toFixed(1)}초` : ''}
                             </span>
+                            {dupScenes.length > 0 && (
+                              <span
+                                className="text-[9px] font-black text-amber-600 bg-amber-50 border border-amber-200 rounded-md px-1 py-px whitespace-nowrap"
+                                title={`장면 ${dupScenes.map((s) => s + 1).join(', ')}에서도 같은 영상을 씁니다. 의도한 게 아니면 다른 영상으로 바꾸세요.`}
+                              >
+                                중복
+                              </span>
+                            )}
                             {tooShort
                               ? <span className="text-[9px] font-black text-amber-600 bg-amber-50 border border-amber-200 rounded-md px-1 py-px whitespace-nowrap">짧음</span>
                               : <CheckCircle2 size={10} className="text-green-500 shrink-0" />}
@@ -1068,6 +1089,9 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                     setSelectedVisuals={setSelectedVisuals}
                     onZoom={(u, k) => { setZoomKind(k); setZoomedImage(fullUrl(u)); }}
                     mediaFit={mediaFit}
+                    travelAnalysis={travelAnalysis}
+                    travelPhotos={travelPhotos}
+                    travelHint={travelHint}
                   />
                 )}
                 {[
@@ -1202,6 +1226,21 @@ const Step4Visual: React.FC<Step4VisualProps> = ({
                                     {(selectedVisuals[activeSceneIndex]?.indexOf(candidate.url) || 0) + 1}
                                   </motion.div>
                                 )}
+                                {(() => {
+                                  // 다른 장면에서 이미 쓰는 후보면 표시 (같은 영상 반복 선택 방지)
+                                  const usedElsewhere = Object.entries(selectedVisuals || [])
+                                    .filter(([si]) => Number(si) !== activeSceneIndex)
+                                    .some(([, arr]) => (arr || []).includes(candidate.url));
+                                  return usedElsewhere ? (
+                                    <div
+                                      className="absolute bottom-2 left-2 bg-amber-500/90 text-white text-[9px] font-black rounded-md px-1.5 py-px z-20"
+                                      title="다른 장면에서도 사용 중입니다"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      다른 장면 사용 중
+                                    </div>
+                                  ) : null;
+                                })()}
                                 {isSelected && (selectedVisuals[activeSceneIndex]?.length || 0) > 1 && (
                                   <div className="absolute top-2 left-2 flex gap-1 z-20" onClick={(e) => e.stopPropagation()}>
                                     <button

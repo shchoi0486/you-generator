@@ -42,7 +42,7 @@ async function fetchRecipeOptions() {
 
 export type CutSpeed = 'fast' | 'slow';
 export type ScriptFormat = 'hook' | 'summary' | 'story';
-export type EngineId = 'edge' | 'qwen' | 'openai' | 'azure' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
+export type EngineId = 'qwen' | 'openai' | 'azure' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
 export type SubtitleSize = 'small' | 'medium' | 'large';
 
 export const ASPECT_OPTIONS: Array<{ label: string; value: string; icon: React.FC<{ size: number; className?: string }> }> = [
@@ -122,7 +122,6 @@ export const RECOMMENDED_SCRIPTS: Record<ScriptGroup, string> = {
 
 export const ENGINE_OPTIONS: Array<{ id: EngineId; label: string }> = [
   { id: 'supertonic', label: 'Supertonic (로컬·무료)' },
-  { id: 'edge', label: 'Edge' },
   { id: 'qwen', label: 'Qwen' },
   { id: 'openai', label: 'OpenAI' },
   { id: 'azure', label: 'Azure' },
@@ -152,15 +151,15 @@ export const VIDEO_MODEL_OPTIONS: Array<{ value: string; label: string; key: 'mi
   { value: 'veo_3_1_fast_720p', label: 'Veo 3.1 Fast 720p ($0.10/s) · fal', key: 'fal' },
   { value: 'sora_2_720p', label: 'Sora 2 720p ($0.10/s) · fal', key: 'fal' },
   { value: 'veo_3_1_standard', label: 'Veo 3.1 Standard ($0.40/s) · fal', key: 'fal' },
-  { value: 'kie_veo_3_1_lite', label: 'Veo 3.1 Lite 720p (≈$0.019/s) · KIE', key: 'kie' },
-  { value: 'kie_veo_3_1_fast', label: 'Veo 3.1 Fast 720p ($0.05/s) · KIE', key: 'kie' },
+  { value: 'kie_veo_3_1_lite', label: 'Veo 3.1 Lite 720p ($0.15/영상) · KIE', key: 'kie' },
+  { value: 'kie_veo_3_1_fast', label: 'Veo 3.1 Fast 720p ($0.30/영상) · KIE', key: 'kie' },
   { value: 'kie_seedance_2_5', label: 'Seedance 2.5 720p ($0.315/s) · KIE', key: 'kie' },
-  { value: 'kie_kling_3_0_omni', label: 'Kling 3.0 Omni 720p (가격 미측정) · KIE', key: 'kie' },
-  { value: 'kie_wan_3_0', label: 'Wan 3.0 720P (가격 미측정) · KIE', key: 'kie' },
-  { value: 'kie_minimax_h3', label: 'MiniMax H3 768P (가격 미측정) · KIE', key: 'kie' },
-  { value: 'kie_gemini_omni_flash', label: 'Gemini Omni 1.1 Flash (가격 미측정) · KIE', key: 'kie' },
+  { value: 'kie_kling_3_0_omni', label: 'Kling 3.0 Omni 720p ($0.07/s) · KIE', key: 'kie' },
+  { value: 'kie_wan_3_0', label: 'Wan 3.0 720P ($0.08/s) · KIE', key: 'kie' },
+  { value: 'kie_minimax_h3', label: 'MiniMax H3 768P ($0.04/s) · KIE', key: 'kie' },
+  { value: 'kie_gemini_omni_flash', label: 'Gemini Omni 1.1 Flash 720p ($0.315/4초~) · KIE', key: 'kie' },
   { value: 'kie_wan_2_6_flash', label: 'Wan 2.6 Flash 720p ($0.02/s) · KIE', key: 'kie' },
-  { value: 'kie_seedance_v1_lite', label: 'Seedance V1 Lite 720p ($0.01/s) · KIE', key: 'kie' },
+  { value: 'kie_seedance_v1_lite', label: 'Seedance V1 Lite 720p ($0.0225/s) · KIE', key: 'kie' },
 ];
 
 export const SUBTITLE_SIZES: Array<{ id: SubtitleSize; label: string; factor: number }> = [
@@ -240,6 +239,8 @@ interface VideoPresetPanelProps {
   /** 하단 자막 배경 모서리 (App.subtitleStyle.border_radius 미러) */
   subtitleRadius?: 'square' | 'round' | 'pill';
   onSubtitleRadiusChange?: (r: 'square' | 'round' | 'pill') => void;
+  subtitleBgColor?: string;
+  onToggleSubtitleBg?: () => void;
   captionStyle: CaptionStyle;
   setCaptionStyle: React.Dispatch<React.SetStateAction<CaptionStyle>>;
   showSceneCaptions: boolean;
@@ -247,6 +248,12 @@ interface VideoPresetPanelProps {
   /** 상단 고정 자막 (시작~끝 고정 밴드). 켜면 장면별 밴드 대신 이 문구 하나. */
   pinnedTop: { enabled: boolean; text: string };
   setPinnedTop: React.Dispatch<React.SetStateAction<{ enabled: boolean; text: string }>>;
+  /** 대본에서 상단 고정 핵심 문구를 자동 추출할 때 쓴다(제목/훅/첫 줄). */
+  content?: {
+    script?: Array<{ text?: string }>;
+    hook_idea?: string;
+    title?: string;
+  } | null;
   mediaFit: 'fit' | 'fill' | 'crop';
   setMediaFit: (v: 'fit' | 'fill' | 'crop') => void;
   bgStyle: 'blur' | 'black' | 'color';
@@ -504,12 +511,15 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
   onSubtitleYChange,
   subtitleRadius = 'square',
   onSubtitleRadiusChange,
+  subtitleBgColor,
+  onToggleSubtitleBg,
   captionStyle,
   setCaptionStyle,
   showSceneCaptions,
   setShowSceneCaptions,
   pinnedTop,
   setPinnedTop,
+  content = null,
   bare = false,
   templateId,
   recipePreset,
@@ -805,7 +815,7 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
           <Hint>{LAYOUT_PRESETS.find((p) => p.id === activeLayout)?.hint}</Hint>
         </div>
         <div className="border-t border-gray-100 pt-2 space-y-1">
-          <p className="text-[11px] font-extrabold text-gray-700">사진 맞춤 <span className="font-medium text-gray-400">(밴드 안쪽 영역)</span></p>
+          <p className="text-[11px] font-extrabold text-gray-700">사진 맞춤 <span className="font-medium text-gray-400">({bandLayout.enabled ? '밴드 안쪽 영역' : '전체 화면'})</span></p>
           <div className="grid grid-cols-3 gap-1.5">
             {([
               { id: 'blurfill', label: '블러 채우기', hint: '사진 전체 + 흐린 배경 (잘림 없음)' },
@@ -827,6 +837,7 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
             {photoFitNow === 'wide' && '가로폭 전체가 선명하게 보이고 위아래는 검정 여백입니다 (블러 없음).'}
             {photoFitNow === 'crop' && '여백 없이 영역 가득 채움 — 화면에 꽉 차지만 가장자리가 잘립니다'}
             {(photoFitNow === 'fill' || photoFitNow === 'fit') && '세부 맞춤 사용 중 (아래에서 변경)'}
+            {!bandLayout.enabled && (photoFitNow === 'blurfill' || photoFitNow === 'wide') && ' 전체 화면인데 사진 비율이 화면과 다르면 흐린 배경·여백이 남아 밴드처럼 보입니다. 가득 채우려면 꽉 채우기를 쓰세요.'}
           </Hint>
           <details className="rounded-xl border border-gray-100 bg-gray-50/60 px-2 py-1">
             <summary className="cursor-pointer text-[11px] font-bold text-gray-500 py-1">너비 채우기·원본 유지·확대·배경 설정</summary>
@@ -1501,12 +1512,13 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
               <span className="text-[10px] font-medium text-gray-400">시작~끝 같은 문구</span>
             </label>
             {pinnedTop.enabled && (
-              <input
+              <textarea
                 value={pinnedTop.text}
                 onChange={(e) => setPinnedTop((prev) => ({ ...prev, text: e.target.value }))}
-                placeholder="예: 여수 가성비 풀빌라 끝판왕"
-                maxLength={30}
-                className="w-full px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800 outline-none focus:border-indigo-400"
+                placeholder="예: 여수 가성비 풀빌라 끝판왕 (자동 생성됨)"
+                maxLength={120}
+                rows={2}
+                className="w-full px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800 outline-none focus:border-indigo-400 resize-none leading-snug"
               />
             )}
           </div>
@@ -1540,6 +1552,23 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
           </div>
           <SubtitlePresetSelect value={subtitlePreset} onChange={onSubtitlePresetChange} />
           <Hint>{showSubtitles ? '하단 자막 포함해서 렌더' : '하단 자막 없이 렌더'}</Hint>
+          <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50/60 px-2 py-1.5">
+            <span className="text-[11px] font-extrabold text-gray-700">배경</span>
+            <span className="text-[10px] font-medium text-gray-400">
+              {subtitleBgColor && subtitleBgColor !== 'transparent' ? '글자 뒤 박스' : '글자만'}
+            </span>
+            <button
+              onClick={onToggleSubtitleBg}
+              title={subtitleBgColor && subtitleBgColor !== 'transparent' ? '배경 제거' : '배경 추가'}
+              className={`ml-auto relative w-9 h-5 rounded-full transition-all shrink-0 ${
+                subtitleBgColor && subtitleBgColor !== 'transparent' ? 'bg-indigo-600' : 'bg-gray-300'
+              }`}
+            >
+              <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${
+                subtitleBgColor && subtitleBgColor !== 'transparent' ? 'left-[18px]' : 'left-0.5'
+              }`} />
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-bold text-gray-400 shrink-0">모서리</span>
             <div className="flex-1">
@@ -1580,7 +1609,13 @@ const VideoPresetPanel: React.FC<VideoPresetPanelProps> = ({
         {(() => {
           const base = (subtitlePresets as Record<string, SubtitlePresetDef>)[subtitlePreset];
           const factor = SUBTITLE_SIZES.find((s) => s.id === subtitleSize)?.factor ?? 1;
-          const scaled = base ? { ...base, font_size: Math.round(base.font_size * factor) } : null;
+          const scaled = base
+            ? {
+              ...base,
+              font_size: Math.round(base.font_size * factor),
+              bg_color: subtitleBgColor ?? base.bg_color,
+            }
+            : null;
           const cap = CAPTION_PRESETS.find((p) => captionStyle.color === p.style.color && captionStyle.bg_color === p.style.bg_color)
             ?? { style: { color: captionStyle.color, bg_color: captionStyle.bg_color } };
           const isPortrait = aspectRatio.startsWith('9:16') || aspectRatio.startsWith('3:4');

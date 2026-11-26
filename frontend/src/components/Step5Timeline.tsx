@@ -68,9 +68,11 @@ interface Step5TimelineProps {
   audioEdit: {
     bgm_path: string | null;
     bgm_volume: number;
+    bgm_fade_in: number;
+    bgm_fade_out: number;
     sfx_list: { path: string, time: number, volume: number }[];
   };
-  setAudioEdit: React.Dispatch<React.SetStateAction<{ bgm_path: string | null; bgm_volume: number; sfx_list: { path: string, time: number, volume: number }[] }>>;
+  setAudioEdit: React.Dispatch<React.SetStateAction<{ bgm_path: string | null; bgm_volume: number; bgm_fade_in: number; bgm_fade_out: number; sfx_list: { path: string, time: number, volume: number }[] }>>;
   bgmLibrary: { name: string, path: string }[];
   sfxLibrary: { name: string, path: string }[];
   getTimelineRange: (data: ScriptItem[] | undefined, currentIdx: number) => { start: string, end: string, duration: string };

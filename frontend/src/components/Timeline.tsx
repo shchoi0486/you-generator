@@ -20,7 +20,8 @@ import {
   Magnet,
   Link,
   SplitSquareHorizontal,
-  Wand2
+  Wand2,
+  Captions
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { type AppContent, type SceneCandidates, type ScriptItem, assetUrl } from '../services/api';
@@ -42,6 +43,8 @@ interface TimelineItemProps {
   children?: React.ReactNode;
   className?: string;
   isSplitMode?: boolean;
+  /** true면 이동·리사이즈 불가 (씬에 고정되는 상단 자막처럼 시간이 정해진 항목) */
+  lockPosition?: boolean;
 }
 
 /** 내레이션 오디오 파형 (WebAudio 디코딩 → 피크 막대) */
@@ -108,6 +111,7 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
   children,
   className = "",
   isSplitMode = false,
+  lockPosition = false,
 }) => {
   const [isResizing, setIsResizing] = useState<'left' | 'right' | 'drag' | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -116,6 +120,12 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
     // If split mode is active, let the event bubble up to handleTimelineClick
     if (isSplitMode) {
       onClick?.(); // Still trigger selection
+      return;
+    }
+
+    // 시간이 정해진 항목(상단 자막)은 이동 불가. 선택만 한다.
+    if (lockPosition) {
+      onClick?.();
       return;
     }
 
@@ -162,6 +172,7 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
 
   const handleResize = (direction: 'left' | 'right', e: React.MouseEvent) => {
     if (isSplitMode) return; // Allow split mode clicks to pass through to timeline background
+    if (lockPosition) return; // 시간이 정해진 항목은 리사이즈 불가
     e.stopPropagation();
     onClick?.(); // Ensure selection even when resizing starts
     setIsResizing(direction);
@@ -222,7 +233,7 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
 
   return (
     <motion.div
-      className={`absolute rounded cursor-move border transition-all group timeline-grid-bg ${
+      className={`absolute rounded ${lockPosition ? 'cursor-pointer' : 'cursor-move'} border transition-all group timeline-grid-bg ${
         isSelected ? 'z-20 ring-2 ring-indigo-500 ring-offset-1 shadow-lg' : 'z-10 shadow-sm'
       } ${color} ${isResizing ? 'shadow-2xl scale-[1.01] opacity-90 z-30' : ''} ${isDragOver ? 'ring-2 ring-white scale-[1.02] z-40' : ''} ${className}`}
       style={{ left: `${start * zoom}px`, width: `${duration * zoom}px` }}
@@ -254,12 +265,14 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
       }}
     >
       {/* Left Resize Handle */}
+      {!lockPosition && (
       <div
         className="absolute left-0 top-0 w-2 h-full cursor-ew-resize hover:bg-black/20 z-30 rounded-l flex items-center justify-center transition-colors"
         onMouseDown={(e) => handleResize('left', e)}
       >
         <div className="w-0.5 h-3 bg-black/10 rounded-full" />
       </div>
+      )}
 
       <div className="flex-1 h-full px-1 truncate text-[10px] font-bold select-none flex items-center justify-between overflow-hidden pointer-events-none">
         {children || (
@@ -282,12 +295,14 @@ const TimelineItem: React.FC<TimelineItemProps & { isSplitMode?: boolean }> = ({
       </div>
 
       {/* Right Resize Handle */}
+      {!lockPosition && (
       <div
         className="absolute right-0 top-0 w-2 h-full cursor-ew-resize hover:bg-black/20 z-30 rounded-r flex items-center justify-center transition-colors"
         onMouseDown={(e) => handleResize('right', e)}
       >
         <div className="w-0.5 h-3 bg-black/10 rounded-full" />
       </div>
+      )}
     </motion.div>
   );
 };
@@ -312,11 +327,15 @@ interface TimelineProps {
   audioEdit: {
     bgm_path: string | null;
     bgm_volume: number;
+    bgm_fade_in: number;
+    bgm_fade_out: number;
     sfx_list: { path: string; time: number; volume: number }[];
   };
   setAudioEdit: React.Dispatch<React.SetStateAction<{
     bgm_path: string | null;
     bgm_volume: number;
+    bgm_fade_in: number;
+    bgm_fade_out: number;
     sfx_list: { path: string; time: number; volume: number }[];
   }>>;
   getTimelineRange: (script: ScriptItem[] | undefined, idx: number) => { start: string; end: string; duration: string };
@@ -362,6 +381,7 @@ const Timeline: React.FC<TimelineProps> = ({
   // Track heights state
   const [trackHeights] = useState({
     sub: 32,
+    cap: 28,
     vis: 32,
     bgm: 32,
     sfx: 32
@@ -1001,6 +1021,13 @@ const Timeline: React.FC<TimelineProps> = ({
               style={{ height: `${trackHeights.sub}px` }} className="flex items-center px-2 border-b border-zinc-200 group hover:bg-zinc-100 transition-colors gap-2 shrink-0 timeline-grid-bg">
               <div className="w-4 h-4 bg-amber-500/10 text-amber-500 rounded flex items-center justify-center shrink-0"><Type size={10} /></div>
             </div>
+
+            {/* Track 2: 상단 씬 자막 (캡션) */}
+            <div
+              title="상단 씬 자막"
+              style={{ height: `${trackHeights.cap}px` }} className="flex items-center px-2 border-b border-zinc-200 group hover:bg-zinc-100 transition-colors gap-2 shrink-0 timeline-grid-bg">
+              <div className="w-4 h-4 bg-sky-500/10 text-sky-500 rounded flex items-center justify-center shrink-0"><Captions size={10} /></div>
+            </div>
             
             {/* Track 2: Visuals */}
             <div 
@@ -1201,6 +1228,55 @@ const Timeline: React.FC<TimelineProps> = ({
                     </div>
                   </TimelineItem>
                 ))}
+              </div>
+
+              {/* 상단 씬 자막(캡션) 트랙 — 씬마다 1개. 클릭하면 상세 패널에서 문구/스타일 편집 */}
+              <div
+                title="상단 씬 자막"
+                style={{ height: `${trackHeights.cap}px` }}
+                className="relative border-b border-zinc-800/10 timeline-grid-bg"
+              >
+                {content?.scenes?.map((scene, idx) => {
+                  const range = getTimelineRange(content?.script, idx);
+                  const start = parseFloat(range.start);
+                  const duration = parseFloat(range.duration);
+                  const text = (scene?.subtitle || '').trim();
+                  const isSel = selectedItem?.type === 'caption' && selectedItem.id === idx;
+                  return (
+                    <TimelineItem
+                      key={`cap-${idx}`}
+                      id={idx}
+                      start={start}
+                      duration={duration}
+                      zoom={zoom}
+                      color={isSel
+                        ? 'bg-sky-400 border-sky-600 shadow-[0_0_15px_rgba(56,189,248,0.4)]'
+                        : text
+                          ? 'bg-sky-100 border-sky-300 hover:bg-sky-200'
+                          : 'bg-zinc-100 border-dashed border-zinc-300 hover:bg-zinc-200'}
+                      label={text || '(문구 없음)'}
+                      isSelected={isSel}
+                      isSplitMode={isSplitMode}
+                      onClick={() => {
+                        setSelectedItem({ id: idx, type: 'caption' });
+                        setCurrentTime(start + 0.01);
+                      }}
+                      snapPoints={[]}
+                      onUpdate={() => { /* 상단 자막은 씬 길이를 따름 */ }}
+                      lockPosition
+                      className="inset-y-1 h-[calc(100%-8px)] rounded-md border-2"
+                    >
+                      <div className="flex items-center gap-1.5 px-2 w-full h-full overflow-hidden">
+                        <div className="w-1.5 h-1.5 rounded-full bg-sky-600 shrink-0" />
+                        <span className={`truncate text-[10px] font-bold tracking-tight ${
+                          text ? 'text-zinc-900' : 'text-zinc-400 font-normal'
+                        }`}>
+                          {text || '문구 없음'}
+                        </span>
+                      </div>
+                    </TimelineItem>
+                  );
+                })}
               </div>
 
               {/* Visual Track */}

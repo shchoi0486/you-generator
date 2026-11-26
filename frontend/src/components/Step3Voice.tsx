@@ -17,8 +17,8 @@ interface Step3VoiceProps {
   setVoiceMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   voiceSettings: Record<string, { rate: string, pitch: string }>;
   setVoiceSettings: React.Dispatch<React.SetStateAction<Record<string, { rate: string, pitch: string }>>>;
-  selectedEngine: 'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
-  setSelectedEngine: (engine: 'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic') => void;
+  selectedEngine: 'openai' | 'azure' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
+  setSelectedEngine: (engine: 'openai' | 'azure' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic') => void;
   selectedLanguage: string;
   setSelectedLanguage: (lang: string) => void;
   gapDuration: number;
@@ -36,7 +36,7 @@ interface Step3VoiceProps {
   playVoiceSample: (speaker: string, voice: string, customText?: string) => void;
   getTimelineRange: (data: ScriptItem[] | undefined, currentIdx: number) => { start: string, end: string, duration: string };
   languages: Array<{ label: string, value: string }>;
-  voiceOptions: Record<'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic', { label: string, value: string, lang?: string }[]>;
+  voiceOptions: Record<'openai' | 'azure' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic', { label: string, value: string, lang?: string }[]>;
   filteredVoices: { label: string, value: string, lang?: string }[];
   isStale?: boolean;
 }
@@ -172,7 +172,6 @@ const Step3Voice: React.FC<Step3VoiceProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                 {[
                   { id: 'supertonic', label: 'Supertonic (로컬·무료)' },
-                  { id: 'edge', label: 'Edge' },
                   { id: 'qwen', label: 'Qwen' },
                   { id: 'openai', label: 'OpenAI' },
                   { id: 'azure', label: 'Azure' },
@@ -183,7 +182,7 @@ const Step3Voice: React.FC<Step3VoiceProps> = ({
                   <button
                     key={engine.id}
                     onClick={() => {
-                      const newEngine = engine.id as 'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
+                      const newEngine = engine.id as 'openai' | 'azure' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic';
                       setSelectedEngine(newEngine);
                       
                       const newVoiceMap = { ...voiceMap };
@@ -196,10 +195,6 @@ const Step3Voice: React.FC<Step3VoiceProps> = ({
                           if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj')) newVoiceMap[speaker] = "ryan";
                           else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "sohee";
                           else newVoiceMap[speaker] = "sohee";
-                        } else if (newEngine === 'edge') {
-                          if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj')) newVoiceMap[speaker] = "ko-KR-InJoonNeural";
-                          else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "ko-KR-HyunsuMultilingualNeural";
-                          else newVoiceMap[speaker] = "ko-KR-SunHiNeural";
                         } else if (newEngine === 'azure') {
                           if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj') || speaker.includes('진우')) newVoiceMap[speaker] = "ko-KR-JinwooNeural";
                           else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "ko-KR-HyejinNeural";

@@ -39,6 +39,8 @@ import Step4Visual from './components/Step4Visual';
 import Step5Timeline from './components/Step5Timeline';
 import Step6Export from './components/Step6Export';
 import VideoEditor from './components/VideoEditor';
+import { EditorErrorBoundary } from './components/EditorErrorBoundary';
+import { ResultModal, type ExportResultInfo } from './components/ResultModal';
 import MarketingHub from './components/MarketingHub';
 import type { ToolId } from './components/MarketingHub';
 import PostingHub from './components/PostingHub';
@@ -61,13 +63,13 @@ import {
 } from './constants/data';
 import { findNavChild, type MenuId } from './constants/nav';
 import { EMPTY_RECIPE_PRESET, type RecipePresetState } from './constants/recipeOptions';
-import { splitSubtitleText } from './utils/subtitleSplit';
+import { splitSubtitleText, alignChunkScenes } from './utils/subtitleSplit';
 
 
 interface SrtItem { id: number; start: number; end: number; text: string; scene?: number }
 
-/** 한 번에 표시할 자막 최대 글자수 (9:16 두 줄·줄당 8~10자 목표) */
-export const SUBTITLE_MAX_CHARS = 18;
+/** 한 번에 표시할 자막 최대 글자수 (9:16 한 줄·목표 12자·상한 12자 엄수) */
+export const SUBTITLE_MAX_CHARS = 12;
 
 /** 옛 상단밴드 크기(13·14) 마이그레이션.
  *  구 기본값이 저장된 프로젝트는 로드 시 13을 복원해서 상단만 계속
@@ -79,12 +81,18 @@ export const migrateCaptionStyle = <T extends { font_size?: unknown }>(c: T): T 
   return c;
 };
 
-/** 긴 자막 엔트리를 시간 비례로 분할. scene 인덱스를 부여해 씬 매핑 유지 */
-const splitLongSubtitles = (items: SrtItem[], scriptLen: number, maxChars: number = SUBTITLE_MAX_CHARS): SrtItem[] => {
+/** 긴 자막 엔트리를 시간 비례로 분할. scene 인덱스를 부여해 씬 매핑 유지.
+ *  scriptTexts가 있으면 텍스트 매칭으로 씬을 확정(utils.alignChunkScenes),
+ *  없으면 기존 위치 기반. */
+const splitLongSubtitles = (items: SrtItem[], scriptLen: number, maxChars: number = SUBTITLE_MAX_CHARS, scriptTexts?: string[]): SrtItem[] => {
   const out: SrtItem[] = [];
   let nextId = 1;
+  const aligned = scriptTexts ? alignChunkScenes(items, scriptTexts) : [];
   items.forEach((item, i) => {
-    const scene = item.scene ?? Math.min(i, Math.max(0, scriptLen - 1));
+    const tagged = item.scene ?? aligned[i];
+    // -1(매칭 실패)은 미지정과 같이 취급해야 위치 기반 폴백이 산다
+    const scene = (tagged === undefined || tagged < 0)
+      ? Math.min(i, Math.max(0, scriptLen - 1)) : tagged;
     const parts = splitSubtitleText(item.text, maxChars);
     if (parts.length <= 1) {
       out.push({ ...item, id: nextId++, scene });
@@ -219,6 +227,8 @@ function App() {
   const [presetRailOpen, setPresetRailOpen] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportResult, setExportResult] = useState<ExportResultInfo | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   // Clear success message after 3 seconds
@@ -284,7 +294,7 @@ function App() {
   // 재분석 때만 서버에서 다시 받아 File로 되살린다(TravelInputPanel).
   const sanitizeTravelImages = (imgs: unknown) => {
     if (!Array.isArray(imgs)) return [];
-    const out: Array<{ preview: string; serverPath: string; serverUrl: string; analyze: boolean }> = [];
+    const out: Array<{ preview: string; serverPath: string; serverUrl: string; analyze: boolean; source?: 'upload' | 'url' }> = [];
     for (const x of imgs as Array<Record<string, unknown>>) {
       if (!x || typeof x !== 'object') continue;
       const serverPath = String(x.serverPath || '');
@@ -295,7 +305,8 @@ function App() {
         ? assetUrl(serverUrl)
         : (pv.startsWith('http') ? pv : (pv.startsWith('/assets/') ? assetUrl(pv) : ''));
       if (!serverPath && !preview) continue;
-      out.push({ preview, serverPath, serverUrl, analyze: x.analyze === true });
+      const source = x.source === 'upload' || x.source === 'url' ? x.source : undefined;
+      out.push({ preview, serverPath, serverUrl, analyze: x.analyze === true, source });
     }
     return out;
   };
@@ -319,6 +330,7 @@ function App() {
             serverPath: String(x.serverPath || ''),
             serverUrl,
             analyze: x.analyze === true,
+            source: x.source === 'upload' || x.source === 'url' ? x.source : undefined,
             file: undefined as unknown as File,
           };
         }).filter((x) => x.serverPath || x.preview)
@@ -356,7 +368,7 @@ function App() {
   const [playingSpeaker, setPlayingSpeaker] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mainAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [selectedEngine, setSelectedEngine] = useState<'openai' | 'azure' | 'edge' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic'>('supertonic');
+  const [selectedEngine, setSelectedEngine] = useState<'openai' | 'azure' | 'qwen' | 'minimax' | 'elevenlabs' | 'typecast' | 'supertonic'>('supertonic');
   // Typecast actor 목록 (설정된 키로 동적 로드)
   const [typecastActors, setTypecastActors] = useState<Array<{ label: string; value: string; lang?: string }>>([]);
   const [selectedLanguage, setSelectedLanguage] = useState<string>('ko');
@@ -444,9 +456,9 @@ function App() {
     font: 'Noto Sans KR',
     font_size: 20,
     color: '#FFD76A',
-    stroke_color: 'transparent',
-    stroke_width: 0,
-    bg_color: 'rgba(0,0,0,0.45)',
+    stroke_color: '#000000',
+    stroke_width: 2.0,
+    bg_color: 'transparent',
     position: 'bottom',
     text_align: 'center',
     animation: 'none',
@@ -461,6 +473,41 @@ function App() {
   const [pinnedTop, setPinnedTop] = useState<{ enabled: boolean; text: string }>({
     enabled: false, text: '',
   });
+
+  // 대본에서 상단 고정용 핵심 문구를 뽑는다 (LLM 추가 호출 0원).
+  // 대본 첫 줄(훅)이 가장 강한 문장이니 그걸 다듬어 쓴다.
+  // 상단 고정 자막은 화면 한 줄(2줄) 안에 담아야 하니 60자 안에서 자른다.
+  const deriveCorePhrase = React.useCallback((src: {
+    script?: Array<{ text?: string }>;
+    hook_idea?: string;
+    title?: string;
+  } | null | undefined): string => {
+    // 1) 대본 제목이 있으면 그게 핵심 문구에 가깝다 ("여수 가성비 풀빌라 끝판왕").
+    const title = (src?.title || '').trim();
+    if (title && title.length <= 60) return title.replace(/\s+/g, ' ').trim();
+    // 2) 훅 한 줄(hook_line/hook_idea)이 다음으로 낫다 — 대본 첫 줄보다
+    //    짧고 '한 줄 요약'이라 상단 고정 자막에 그대로 쓸 만하다.
+    const hook = (src?.hook_idea || '').trim();
+    if (hook && hook.length <= 60) return hook.replace(/\s+/g, ' ').trim();
+    // 3) 없으면 대본 첫 줄에서 자른다.
+    const s = (src?.script?.[0]?.text || '').trim() || title;
+    if (!s) return '';
+    const t = s.replace(/\s+/g, ' ').trim();
+    if (t.length <= 60) return t;
+    const cut = t.slice(0, 60);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > 16 ? cut.slice(0, sp) : cut).trim();
+  }, []);
+
+  // 상단 고정을 켜둔 상태로 대본이 생성되면 핵심 문구를 자동 채운다.
+  // 사용자가 따로 누를 필요가 없다(요청).
+  React.useEffect(() => {
+    if (!pinnedTop.enabled) return;
+    if ((pinnedTop.text || '').trim()) return;
+    const t = deriveCorePhrase(content);
+    if (!t) return;
+    setPinnedTop((prev) => (prev.text ? prev : { ...prev, text: t }));
+  }, [pinnedTop.enabled, pinnedTop.text, content, deriveCorePhrase]);
   // 상단 씬 자막 밴드 스타일 (하단 내레이션 자막과 별도)
   // font_size 20 = 하단 '기본'과 동일. 예전 13은 상단만 작게 나와 깨져 보였다.
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>({
@@ -476,7 +523,7 @@ function App() {
   const [transition, setTransition] = useState<{ type: string; duration: number }>({ type: 'none', duration: 0.5 });
   const [videoFilter, setVideoFilter] = useState<string>('none');
   // 미디어 맞춤 + 배경 (전역 기본값) / 장면별 맞춤 오버라이드
-  const [mediaFit, setMediaFit] = useState<'fit' | 'fill' | 'crop'>('fit');
+  const [mediaFit, setMediaFit] = useState<'fit' | 'fill' | 'crop'>('crop');
   const [bgStyle, setBgStyle] = useState<'blur' | 'black' | 'color'>('blur');
   const [bgColor, setBgColor] = useState<string>('#000000');
   const [sceneFits, setSceneFits] = useState<Record<number, string>>({});
@@ -563,10 +610,14 @@ function App() {
   const [audioEdit, setAudioEdit] = useState<{
     bgm_path: string | null;
     bgm_volume: number;
+    bgm_fade_in: number;
+    bgm_fade_out: number;
     sfx_list: Array<{ path: string; time: number; volume: number }>;
   }>({
     bgm_path: null,
     bgm_volume: 0.2,
+    bgm_fade_in: 0,
+    bgm_fade_out: 0,
     sfx_list: []
   });
   const [srtData, setSrtData] = useState<Array<{ id: number; start: number; end: number; text: string }>>([]);
@@ -691,6 +742,51 @@ function App() {
   // 백엔드 씬 시간은 TTS 전 화면 표시용으로만 쓰고, SRT가 생기면 밀어낸다.
   // 인자로 scenes 를 받지 않고 content 를 클로저로 읽는다 — 호출처가 22곳이라
   // 시그니처를 바꾸면 놓치는 곳이 생긴다.
+  // 스크립트 글자수 비율로 씬 시간을 추정한다 (SRT 실측이 없을 때의 폴백).
+  // 균등 분배는 대본이 고르지 않으면 씬 길이가 안 맞는다(짧은 문장 씬이 길게
+  // 늘어나 "한 장면이 대본 여러 줄을 커버"처럼 보인다). TTS 실측 속도
+  // (기본 4.5자/초) 기준이라 백엔드 추정과 비슷하되 글자수에 비례한다.
+  const estimateSceneRanges = React.useCallback((data: ScriptItem[]) => {
+    const n = data.length;
+    if (!n) return [] as Array<{ start: number; end: number; duration: number }>;
+    const CPS = 4.5;
+    const GAP = 0.3;
+    const durs = data.map((it) => {
+      const chars = String(it?.text || '').replace(/\s+/g, '').length;
+      return Math.max(1.5, chars / CPS) + GAP;
+    });
+    let t = 0;
+    return durs.map((d) => {
+      const r = { start: t, end: t + d, duration: d };
+      t += d;
+      return r;
+    });
+  }, []);
+
+  // SRT 엔트리의 씬 번호. scene 필드가 있으면 그대로, 없으면 대본 텍스트로
+  // 매칭한다 — 백엔드가 청크 단위(한 장면 여러 줄)로 SRT를 내보내므로
+  // 인덱스가 곧 씬 번호가 아니다. 안 맞추면 마지막 씬이 전체를 덮는다.
+  const _textAlignedScene = React.useCallback((s: { text: string }, i: number): number => {
+    const script = content?.script || [];
+    if (!script.length) return i;
+    const flat = (t: string) => (t || '').replace(/\s+/g, '');
+    const target = flat(s.text || '');
+    if (!target) return i;
+    for (let k = 0; k < script.length; k++) {
+      if (flat(script[k].text) === target) return k;
+    }
+    for (let k = 0; k < script.length; k++) {
+      const t = flat(script[k].text);
+      if (t && (t.startsWith(target) || target.startsWith(t))) return k;
+    }
+    return i;
+  }, [content?.script]);
+
+  const _sceneOf = React.useCallback((s: { scene?: number; text: string }, i: number): number => {
+    if (typeof s.scene === 'number' && s.scene >= 0) return s.scene;
+    return _textAlignedScene(s, i);
+  }, [_textAlignedScene]);
+
   const getTimelineRange = React.useCallback((
     data: ScriptItem[] | undefined,
     currentIdx: number,
@@ -704,16 +800,16 @@ function App() {
     //    나와 어긋난다(사용자 보고). 실측이 있으면 실측이 정답이다.
     //    씬 길이 = 현재 자막 시작 ~ 다음 씬 자막 시작(공백 포함) → 자막·영상 시작 일치.
     //    자막 분할로 srtData가 script보다 많을 수 있어 scene 필드 우선 매칭.
-    const scoped = (srtData || []).filter((s) => (s as { scene?: number }).scene === currentIdx);
+    const scoped = (srtData || []).filter((s, i) => _sceneOf(s, i) === currentIdx);
     if (scoped.length > 0) {
       const start = scoped[0].start;
-      const nextScoped = (srtData || []).filter((s) => (s as { scene?: number }).scene === currentIdx + 1);
+      const nextScoped = (srtData || []).filter((s, i) => _sceneOf(s, i) === currentIdx + 1);
       let end: number;
       if (nextScoped.length > 0) {
         end = nextScoped[0].start;
       } else if (currentIdx < data.length - 1 && srtData.length > 0) {
         // 다음 씬 자막이 없으면 (삭제됨) 그 다음 씬 시작 또는 마지막 end 사용
-        const later = (srtData || []).filter((s) => ((s as { scene?: number }).scene ?? -1) > currentIdx);
+        const later = (srtData || []).filter((s, i) => _sceneOf(s, i) > currentIdx);
         end = later.length > 0 ? later[0].start : scoped[scoped.length - 1].end;
       } else {
         end = scoped[scoped.length - 1].end + gapDuration;
@@ -747,24 +843,27 @@ function App() {
       };
     }
 
-    // 2) SRT가 아직 없으면 백엔드가 계산해 준 씬 시간(추정치)을 쓴다.
-    const sc = content?.scenes?.[currentIdx];
-    if (sc && typeof sc.time_start === 'number' && typeof sc.time_end === 'number') {
+    // 2) SRT가 아직 없으면 글자수 비례 추정값을 쓴다.
+    //    백엔드 씬 시간(time_start/time_end)은 균등 분배라 대본이 고르지 않으면
+    //    "한 장면이 대본 여러 줄을 커버"가 된다(사용자 보고). 글자수 비례가
+    //    나레이션 길이에 정확히 맞는다.
+    const est = estimateSceneRanges(data);
+    if (est.length > currentIdx) {
+      const r = est[currentIdx];
       return {
-        start: sc.time_start.toFixed(2),
-        end: sc.time_end.toFixed(2),
-        duration: (sc.time_end - sc.time_start).toFixed(2),
+        start: r.start.toFixed(2),
+        end: r.end.toFixed(2),
+        duration: r.duration.toFixed(2),
       };
     }
 
-    // 3) SRT도 씬 시간도 없을 때만 글자수 추정값 사용
+    // 3) 최후 폴백: 캡션 글자수 기반 (estimateSceneRanges가 비어 있을 때)
     let start = 0;
     for (let i = 0; i < currentIdx; i++) {
       const item = data[i];
       const baseDur = calculateDuration(item.text);
       start += baseDur + gapDuration;
-    }
-    
+    }    
     const durationValue = calculateDuration(data[currentIdx].text);
     // 이 경우도 다음 씬 시작까지가 총 길이 (기본 계산은 gapDuration을 포함하여 씬의 길이로 설정)
     const totalSceneDuration = durationValue + gapDuration;
@@ -774,7 +873,7 @@ function App() {
       end: (start + totalSceneDuration).toFixed(2), 
       duration: totalSceneDuration.toFixed(2) 
     };
-  }, [srtData, gapDuration, content]);
+  }, [srtData, gapDuration, content, estimateSceneRanges, _sceneOf]);
 
   // 모든 트랙의 끝점 중 가장 큰 값을 비디오 총 길이로 설정
   useEffect(() => {
@@ -1094,9 +1193,9 @@ function App() {
         // 의 font_size이 20이라 리셋하면 "기본/보통"을 고른 화면에 70px로 그려졌다.
         font_size: subtitlePresets.default?.font_size ?? 20,
         color: '#FFD76A',
-        stroke_color: 'transparent',
-        stroke_width: 0,
-        bg_color: 'rgba(0,0,0,0.45)',
+        stroke_color: '#000000',
+        stroke_width: 2.0,
+        bg_color: 'transparent',
         position: 'bottom',
         text_align: 'center',
         animation: 'none',
@@ -1111,7 +1210,7 @@ function App() {
       setSubtitleSize('medium');
       setTransition({ type: 'none', duration: 0.5 });
       setVideoFilter('none');
-      setMediaFit('fit');
+      setMediaFit('crop');
       setZoomPct(100);
       setSqueezePct(100);
       setBgStyle('blur');
@@ -1123,6 +1222,8 @@ function App() {
       setAudioEdit({
         bgm_path: null,
         bgm_volume: 0.2,
+        bgm_fade_in: 0,
+        bgm_fade_out: 0,
         sfx_list: []
       });
       setSrtData([]); setSrtScriptSig(null);
@@ -1369,10 +1470,6 @@ function App() {
             if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj')) newVoiceMap[speaker] = "ryan";
             else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "sohee";
             else newVoiceMap[speaker] = "sohee";
-          } else if (selectedEngine === 'edge') {
-            if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj') || speaker.includes('진우')) newVoiceMap[speaker] = "ko-KR-InJoonNeural";
-            else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "ko-KR-HyunsuMultilingualNeural";
-            else newVoiceMap[speaker] = "ko-KR-SunHiNeural";
           } else if (selectedEngine === 'azure') {
             if (speaker.includes('이슈왕') || speaker.toLowerCase().includes('bj') || speaker.includes('진우')) newVoiceMap[speaker] = "ko-KR-JinwooNeural";
             else if (speaker.includes('앵커') || speaker.toLowerCase().includes('anchor')) newVoiceMap[speaker] = "ko-KR-HyejinNeural";
@@ -1791,7 +1888,7 @@ function App() {
     }
     const parsed = parseSrtText(await response.text());
     if (parsed.length === 0) return null;
-    const split = splitLongSubtitles(parsed, content?.script.length ?? parsed.length);
+    const split = splitLongSubtitles(parsed, content?.script.length ?? parsed.length, SUBTITLE_MAX_CHARS, (content?.script || []).map((s) => s.text));
     setSrtData(split);
     setSrtScriptSig((content?.script || []).map((s) => `${s.speaker}:${s.text}`).join('\n'));
     return split;
@@ -2281,7 +2378,7 @@ function App() {
         if (!response.ok) throw new Error(`자막 로드 실패: ${response.status}`);
         const parsed = parseSrtText(await response.text());
         if (parsed.length === 0) throw new Error('자막 파싱에 실패했습니다.');
-        srtList = splitLongSubtitles(parsed, contentData.script.length);
+        srtList = splitLongSubtitles(parsed, contentData.script.length, SUBTITLE_MAX_CHARS, contentData.script.map((s) => s.text));
         setSrtData(srtList);
         setSrtScriptSig(contentData.script.map((s) => `${s.speaker}:${s.text}`).join('\n'));
       }
@@ -2607,7 +2704,11 @@ function App() {
           end: parseFloat(r.end),
         };
       });
+      // 하단 자막: 청크 단위로 그대로 보낸다(각 줄이 별도 세그먼트가 되어
+      // CapCut에서 개별 편집 가능). 씬 단위로 뭉뚱그리면 한 덩어리가 돼
+      // 줄 단위 수정이 안 된다(사용자 요청).
       const srt = srtData.map((s) => ({ text: s.text, start: s.start, end: s.end }));
+      // 상단 캡션: 씬별 제목(또는 고정 문구). 하단 자막과 별도 트랙.
       const pinnedCap = (pinnedTop.enabled ? pinnedTop.text : '').trim();
       const captions = pinnedCap
         ? (() => {
@@ -2644,6 +2745,7 @@ function App() {
           stroke_color: subtitleStyle.stroke_color,
           stroke_width: subtitleStyle.stroke_width,
           text_align: subtitleStyle.text_align,
+          animation: subtitleStyle.animation,
           bg_color: subtitleStyle.bg_color,
           y_offset: subtitleStyle.y_offset,
           border_radius: (subtitleStyle as { border_radius?: string }).border_radius,
@@ -2654,6 +2756,7 @@ function App() {
           stroke_color: captionStyle.stroke_color,
           stroke_width: captionStyle.stroke_width,
           text_align: captionStyle.text_align,
+          animation: captionStyle.animation,
           bg_color: captionStyle.bg_color,
           y_offset: captionStyle.y_offset,
           border_radius: captionStyle.border_radius,
@@ -2671,23 +2774,15 @@ function App() {
         audio_path: (audio as { audio_path?: string } | null)?.audio_path || '',
         bgm_path: (audioEdit as { bgm_path?: string })?.bgm_path || '',
         bgm_volume: (audioEdit as { bgm_volume?: number })?.bgm_volume ?? 0.2,
+        bgm_fade_in: audioEdit.bgm_fade_in,
+        bgm_fade_out: audioEdit.bgm_fade_out,
       }) as {
         draft_name?: string; draft_dir?: string; capcut_found?: boolean;
         counts?: { clips?: number; audio?: number; subtitles?: number; captions?: number };
         warnings?: string[];
       };
-      const c = data.counts || {};
-      const w = data.warnings || [];
-      alert([
-        'CapCut 초안 생성 완료',
-        `이름: ${data.draft_name || ''}`,
-        `위치: ${data.draft_dir || ''}`,
-        `클립 ${c.clips ?? 0}개 · 음성 ${c.audio ?? 0}개 · 자막 ${c.subtitles ?? 0}개 · 캡션 ${c.captions ?? 0}개`,
-        data.capcut_found
-          ? 'CapCut을 열면 초안 목록에 뜹니다 (없으면 재시작).'
-          : '이 PC에 CapCut 폴더가 없어 내보내기 폴더에 만들었습니다. 폴더째 CapCut 초안 폴더로 복사하세요.',
-        ...w.slice(0, 3).map((x) => `주의: ${x}`),
-      ].join('\n'));
+      setExportResult(data as ExportResultInfo);
+      setExportModalOpen(true);
     } catch (err: unknown) {
       setError((err as Error).message || 'CapCut 보내기에 실패했습니다.');
     } finally {
@@ -2997,12 +3092,18 @@ function App() {
             onSubtitleYChange={(y) => setSubtitleStyle((prev) => ({ ...prev, y_offset: y }))}
             subtitleRadius={subtitleStyle.border_radius ?? 'square'}
             onSubtitleRadiusChange={(r) => setSubtitleStyle((prev) => ({ ...prev, border_radius: r }))}
+            subtitleBgColor={subtitleStyle.bg_color}
+            onToggleSubtitleBg={() => setSubtitleStyle((prev) => ({
+              ...prev,
+              bg_color: prev.bg_color === 'transparent' ? 'rgba(0,0,0,0.7)' : 'transparent',
+            }))}
             captionStyle={captionStyle}
             setCaptionStyle={setCaptionStyle}
             showSceneCaptions={showSceneCaptions}
             setShowSceneCaptions={setShowSceneCaptions}
             pinnedTop={pinnedTop}
             setPinnedTop={setPinnedTop}
+            content={content}
           />
           <div className="sticky bottom-0 bg-white border-t border-gray-100 p-4">
             <button
@@ -3096,8 +3197,7 @@ function App() {
 
                 {success && (
                   <div className="mb-6 p-4 bg-green-50 border border-green-100 rounded-xl flex items-start gap-3 text-green-600 animate-in fade-in slide-in-from-top-2 duration-300">
-                    <CheckCircle2 size={20} className="shrink-0 mt-0.5" />
-                    <div className="flex-1">
+                    <CheckCircle2 size={20} className="shrink-0 mt-0.5" />                    <div className="flex-1">
                       <p className="font-bold text-sm">성공</p>
                       <p className="text-xs opacity-80">
                         {success}
@@ -3267,6 +3367,9 @@ function App() {
                     setExtraMedia={setExtraMedia}
                     onRefineApply={onRefineApply}
                     travelPool={travelState.stayPool}
+                    travelAnalysis={travelState.analysis}
+                    travelPhotos={travelState.images}
+                    travelHint={travelState.hint}
                     mediaFit={mediaFit}
                   />
                 )}
@@ -3347,6 +3450,7 @@ function App() {
                 </div>
               </div>
             ) : activeMenu === 'Editor' ? (
+              <EditorErrorBoundary key={activeMenu}>
               <VideoEditor 
                 content={content}
                 setContent={setContent}
@@ -3414,6 +3518,7 @@ function App() {
                 showInitialProjectModal={shouldShowEditorPicker}
                 onCloseProjectModal={() => setShouldShowEditorPicker(false)}
               />
+              </EditorErrorBoundary>
             ) : activeMenu === 'Projects' ? (
               /* Projects View */
               <ProjectList
@@ -3460,6 +3565,14 @@ function App() {
     </main>
         </div>
       </div>
+
+      {/* 내보내기 완료 알림 (alert 대체) */}
+      <ResultModal
+        open={exportModalOpen}
+        title="CapCut 초안 생성 완료"
+        result={exportResult}
+        onClose={() => { setExportModalOpen(false); setExportResult(null); }}
+      />
 
       {/* Image Zoom Modal */}
       {zoomedImage && (

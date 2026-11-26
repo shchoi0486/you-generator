@@ -7,12 +7,14 @@ import {
   Settings2,
   Trash2,
   RefreshCw,
-  X
+  X,
+  Plus,
+  Minus
 } from 'lucide-react';
-import SubtitlePresetSelect from './SubtitlePresetSelect';
+import { subtitlePreviewStyle, type SubtitlePresetDef } from './SubtitlePresetSelect';
 import { splitSubtitleText } from '../utils/subtitleSplit';
-/** 자막 1개당 최대 글자수 (App SUBTITLE_MAX_CHARS와 동일. 9:16 두 줄 목표) */
-const SUBTITLE_MAX_CHARS = 18;
+/** 자막 1개당 최대 글자수 (App SUBTITLE_MAX_CHARS와 동일. 9:16 한 줄 목표) */
+const SUBTITLE_MAX_CHARS = 12;
 
 const NAMED_COLORS: Record<string, string> = {
   white: '#ffffff',
@@ -63,7 +65,7 @@ type SubtitleStyle = {
   [key: string]: string | number | boolean | undefined;
 };
 type SfxItem = { path: string; time: number; volume: number };
-type AudioEditState = { bgm_path: string | null; bgm_volume: number; sfx_list: SfxItem[] };
+type AudioEditState = { bgm_path: string | null; bgm_volume: number; bgm_fade_in: number; bgm_fade_out: number; sfx_list: SfxItem[] };
 type SrtItem = { id: number; start: number; end: number; text: string };
 type SceneLayoutState = { scale: number; x: number; y: number };
 interface PropertiesPanelProps {
@@ -199,7 +201,6 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     switch (selectedItem.type) {
       case 'subtitle': {
         const item = srtData.find((s) => s.id === selectedItem.id);
-        const anim = (subtitleStyle.animation ?? 'none');
         return (
           <div className="space-y-5">
             <div className="space-y-3">
@@ -284,7 +285,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 placeholder="Enter subtitle text..."
               />
               <p className="text-[9px] text-zinc-400 font-bold">
-                길게 쓰면 포커스가 나갈 때 의미 단위로 자동 나눔 (최대 2줄 유지)
+                길게 쓰면 포커스가 나갈 때 호흡 단위로 자동 나눔 (한 줄씩 표시)
               </p>
             </div>
 
@@ -384,26 +385,6 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               setCaptionStyle={setCaptionStyle}
             />
 
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Animation">등장 효과 (렌더 반영)</label>
-              <div className="grid grid-cols-3 gap-2">
-                {ANIM_OPTIONS.map((o) => (
-                  <button
-                    key={o.id}
-                    onClick={() => setSubtitleStyle({ ...subtitleStyle, animation: o.id })}
-                    title={`${o.label} 효과 적용`}
-                    className={`py-2 text-[10px] font-black rounded-xl border transition-all ${
-                      anim === o.id
-                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                        : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:border-zinc-300'
-                    }`}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <button
               onClick={() => onDelete(selectedItem.id, 'subtitle')}
               className="w-full py-3 bg-rose-500/5 hover:bg-rose-500/10 text-rose-500/80 hover:text-rose-500 rounded-2xl text-[10px] font-black flex items-center justify-center gap-3 transition-all border border-rose-500/10 hover:border-rose-500/30 group"
@@ -419,12 +400,12 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         const sceneIdx = typeof selectedItem.id === 'number' ? selectedItem.id : parseInt(String(selectedItem.id));
         const capValue = content?.scenes?.[sceneIdx]?.subtitle || '';
         return (
-          <div className="space-y-5">
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest flex items-center gap-2" title="Scene Caption Content">
-                <Type size={12} className="text-amber-500" /> Scene Caption (Scene {sceneIdx + 1})
-              </label>
-              <p className="text-[9px] text-zinc-400 font-bold">상단 밴드에 표시되는 씬 요약 자막입니다. 하단 내레이션 자막과 별개입니다.</p>
+          <div className="space-y-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Type size={12} className="text-sky-500" />
+                <span className="text-[11px] font-black text-zinc-700">상단 자막 · 씬 {sceneIdx + 1}</span>
+              </div>
               <textarea
                 value={capValue}
                 onChange={(e) => {
@@ -437,9 +418,10 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     return { ...prev, scenes: newScenes };
                   });
                 }}
-                className="w-full p-4 bg-amber-50/50 border border-amber-200 rounded-2xl text-xs focus:ring-1 focus:ring-amber-500 focus:border-amber-500 outline-none transition-all resize-none h-20 text-zinc-700 placeholder:text-zinc-400"
+                className="w-full p-2.5 bg-white border border-sky-200 rounded-xl text-[11px] focus:ring-1 focus:ring-sky-500 focus:border-sky-500 outline-none transition-all resize-none h-16 text-zinc-700 placeholder:text-zinc-400"
                 placeholder="씬 자막을 입력하세요 (비우면 표시 안 됨)"
               />
+              <p className="text-[9px] text-zinc-400 font-bold">타임라인의 상단 자막 트랙과 같은 문구입니다.</p>
             </div>
 
         {/* 상단 밴드 선택 중: 상단 밴드 조절만 보여준다 (하단 자막 조절 숨김) */}
@@ -464,10 +446,10 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   return { ...prev, scenes: newScenes };
                 });
               }}
-              className="w-full py-3 bg-rose-500/5 hover:bg-rose-500/10 text-rose-500/80 hover:text-rose-500 rounded-2xl text-[10px] font-black flex items-center justify-center gap-3 transition-all border border-rose-500/10 hover:border-rose-500/30 group"
+              className="w-full py-2 bg-rose-500/5 hover:bg-rose-500/10 text-rose-500/80 hover:text-rose-500 rounded-xl text-[10px] font-black flex items-center justify-center gap-2 transition-all border border-rose-500/10 hover:border-rose-500/30 group"
               title="Clear Scene Caption"
             >
-              <Trash2 size={14} className="group-hover:rotate-12 transition-transform" /> CLEAR CAPTION
+              <Trash2 size={13} className="group-hover:rotate-12 transition-transform" /> 문구 지우기
             </button>
           </div>
         );
@@ -497,75 +479,51 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         const scalePct = Math.round(layout.scale * 100);
 
         return (
-          <div className="space-y-5">
-            <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-2xl space-y-2">
-              <p className="text-sm font-black text-zinc-700">Scene {sceneIdx + 1}</p>
-              <p className="text-[11px] text-zinc-600 leading-relaxed wrap-break-word">
+          <div className="space-y-2">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 space-y-1">
+              <p className="text-[11px] font-black text-zinc-700">씬 {sceneIdx + 1}</p>
+              <p className="text-[10px] text-zinc-600 leading-relaxed wrap-break-word">
                 {content?.script?.[sceneIdx]?.text || '선택된 장면의 스크립트가 없습니다.'}
               </p>
-              <p className="text-[9px] text-zinc-400 font-bold">미리보기에서 드래그로 이동 · 코너점으로 확대/축소 · 휠로 확대/축소 · 더블클릭 초기화</p>
+              <p className="text-[9px] text-zinc-400 font-bold">미리보기에서 드래그로 이동 · 모서리로 확대/축소</p>
             </div>
 
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Scale">
-                크기
-                <span className="text-indigo-500">{scalePct}%</span>
-              </label>
-              <input
-                title="장면 크기"
-                type="range"
-                min="100"
-                max="300"
-                step="1"
+            <PanelSection title="배치" hint="크기·위치" defaultOpen>
+              <SliderField
+                label="크기"
                 value={scalePct}
-                onChange={(e) => setLayout({ scale: Math.min(3, Math.max(1, parseInt(e.target.value) / 100)) })}
-                className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
+                min={100}
+                max={300}
+                suffix="%"
+                onChange={(v) => setLayout({ scale: Math.min(3, Math.max(1, v / 100)) })}
               />
-            </div>
+              <SliderField
+                label="가로 위치 (X)"
+                value={Math.round(layout.x * 100)}
+                min={-50}
+                max={50}
+                suffix="%"
+                onChange={(v) => setLayout({ x: v / 100 })}
+              />
+              <SliderField
+                label="세로 위치 (Y)"
+                value={Math.round(layout.y * 100)}
+                min={-50}
+                max={50}
+                suffix="%"
+                onChange={(v) => setLayout({ y: v / 100 })}
+              />
+              <button
+                onClick={resetLayout}
+                className="w-full py-2 bg-zinc-100 hover:bg-zinc-200 text-zinc-600 rounded-lg text-[10px] font-black transition-all"
+                title="배치 초기화"
+              >
+                배치 초기화 (100% · 중앙)
+              </button>
+            </PanelSection>
 
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest" title="Position">위치 (%)</label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
-                  <span className="text-[9px] font-bold text-zinc-400">X {Math.round(layout.x * 100)}%</span>
-                  <input
-                    type="range"
-                    min="-50"
-                    max="50"
-                    step="1"
-                    value={Math.round(layout.x * 100)}
-                    onChange={(e) => setLayout({ x: parseInt(e.target.value) / 100 })}
-                    title="X 위치"
-                    className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[9px] font-bold text-zinc-400">Y {Math.round(layout.y * 100)}%</span>
-                  <input
-                    type="range"
-                    min="-50"
-                    max="50"
-                    step="1"
-                    value={Math.round(layout.y * 100)}
-                    onChange={(e) => setLayout({ y: parseInt(e.target.value) / 100 })}
-                    title="Y 위치"
-                    className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <button
-              onClick={resetLayout}
-              className="w-full py-3 bg-zinc-100 hover:bg-zinc-200 text-zinc-600 rounded-2xl text-[10px] font-black transition-all"
-              title="배치 초기화"
-            >
-              배치 초기화 (100% · 중앙)
-            </button>
-
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest" title="Scene Fit Override">미디어 맞춤 (이 장면만, 렌더 반영)</label>
-              <div className="grid grid-cols-2 gap-2">
+            <PanelSection title="맞춤" hint="이 장면만">
+              <div className="grid grid-cols-2 gap-1.5">
                 {[
                   { id: '', label: `기본값(${mediaFitDefault === 'crop' ? '꽉 채움' : mediaFitDefault === 'fill' ? '너비 채움' : '원본 유지'})` },
                   { id: 'fit', label: '원본 유지' },
@@ -583,10 +541,10 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         return next;
                       })}
                       title={o.id ? `${o.label}로 고정` : '전역 기본값 따름'}
-                      className={`py-2 text-[10px] font-black rounded-xl border transition-all ${
+                      className={`py-1.5 text-[10px] font-bold rounded-lg border transition-all ${
                         cur === o.id
-                          ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                          : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:border-zinc-300'
+                          ? 'bg-indigo-600 border-indigo-500 text-white'
+                          : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
                       }`}
                     >
                       {o.label}
@@ -594,10 +552,9 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   );
                 })}
               </div>
-            </div>
+            </PanelSection>
 
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest" title="Scene Filter">장면 필터 (렌더 반영)</label>
+            <PanelSection title="필터" hint="렌더 반영">
               <select
                 value={sceneFilters[sceneIdx] ?? 'none'}
                 onChange={(e) => {
@@ -610,13 +567,13 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   });
                 }}
                 title="장면 필터"
-                className="w-full h-10 rounded-xl border border-zinc-200 px-3 text-sm font-medium text-zinc-800 bg-zinc-50 outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full h-9 rounded-lg border border-zinc-200 px-2 text-[11px] font-medium text-zinc-800 bg-white outline-none focus:ring-1 focus:ring-indigo-500"
               >
                 {SCENE_FILTER_OPTIONS.map((o) => (
                   <option key={o.id} value={o.id}>{o.label}</option>
                 ))}
               </select>
-            </div>
+            </PanelSection>
           </div>
         );
       }
@@ -822,6 +779,36 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </div>
             </div>
 
+            <div className="space-y-4">
+              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest flex items-center gap-2" title="Fade In / Out">
+                <Volume2 size={12} className="text-purple-500" /> Fade In / Out
+              </label>
+              {([
+                ['bgm_fade_in', 'Fade In'],
+                ['bgm_fade_out', 'Fade Out'],
+              ] as const).map(([key, label]) => (
+                <div key={key} className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-bold text-zinc-500">{label}</span>
+                    <span className="text-[10px] font-black text-purple-500">{(audioEdit[key] ?? 0).toFixed(1)}s</span>
+                  </div>
+                  <input
+                    title={label}
+                    type="range"
+                    min="0"
+                    max="5"
+                    step="0.5"
+                    value={audioEdit[key] ?? 0}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      setAudioEdit((prev) => ({ ...prev, [key]: v }));
+                    }}
+                    className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-purple-600"
+                  />
+                </div>
+              ))}
+            </div>
+
             <button
               onClick={() => onDelete(selectedItem.id, 'bgm')}
               className="w-full py-3 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 rounded-2xl text-[11px] font-black flex items-center justify-center gap-2 transition-all border border-rose-500/20 group"
@@ -882,168 +869,242 @@ interface SubtitleSettingsProps {
   show?: 'all' | 'subtitle' | 'caption';
 }
 
+const PanelSection: React.FC<{
+  title: string;
+  hint?: string;
+  defaultOpen?: boolean;
+  accent?: 'indigo' | 'amber';
+  children: React.ReactNode;
+}> = ({ title, hint, defaultOpen = false, accent = 'indigo', children }) => {
+  const [open, setOpen] = React.useState(defaultOpen);
+  return (
+    <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+      <button
+        onClick={() => setOpen(!open)}
+        title={`${title} 펼치기/접기`}
+        className="w-full flex items-center justify-between px-3 py-2 hover:bg-zinc-50 transition-colors"
+      >
+        <span className="text-[10px] font-black text-zinc-600 tracking-wide">
+          {title}
+          {hint && <span className="ml-1.5 text-[9px] font-bold text-zinc-400">{hint}</span>}
+        </span>
+        {open
+          ? <Minus size={13} className="text-zinc-400" />
+          : <Plus size={13} className={accent === 'amber' ? 'text-amber-500' : 'text-indigo-500'} />}
+      </button>
+      {open && (
+        <div className="px-3 pb-3 pt-2.5 space-y-3 border-t border-zinc-100">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const SliderField: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  suffix?: string;
+  accent?: 'indigo' | 'amber';
+  onChange: (v: number) => void;
+}> = ({ label, value, min, max, step = 1, suffix = '', accent = 'indigo', onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between">
+      <span className="text-[9px] font-bold text-zinc-500">{label}</span>
+      <span className={`text-[10px] font-black ${accent === 'amber' ? 'text-amber-600' : 'text-indigo-500'}`}>
+        {value}{suffix}
+      </span>
+    </div>
+    <input
+      title={label}
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(parseFloat(e.target.value))}
+      className={`w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer ${
+        accent === 'amber' ? 'accent-amber-500' : 'accent-indigo-600'
+      }`}
+    />
+  </div>
+);
+
+const ColorField: React.FC<{
+  value: string;
+  onChange: (v: string) => void;
+  title: string;
+}> = ({ value, onChange, title }) => {
+  /** input[type=color]는 hex만 받는다. rgba() 배경색은 알파를 버리고 hex로 보여준다. */
+  const hex = React.useMemo(() => {
+    const s = toColorInputValue(value);
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (m) {
+      return '#' + [1, 2, 3]
+        .map((i) => Math.min(255, Number(m[i])).toString(16).padStart(2, '0'))
+        .join('');
+    }
+    return '#000000';
+  }, [value]);
+  return (
+    <div className="flex items-center gap-2">
+      <div className="w-7 h-7 rounded-lg overflow-hidden border border-zinc-300 shrink-0">
+        <input
+          title={title}
+          type="color"
+          value={hex}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-[160%] h-[160%] -translate-x-[19%] -translate-y-[19%] cursor-pointer border-none p-0 bg-transparent"
+        />
+      </div>
+      <span className="flex-1 min-w-0 text-[10px] font-mono text-zinc-600 truncate">{value}</span>
+    </div>
+  );
+};
+
+const Segmented: React.FC<{
+  value: string;
+  options: Array<{ id: string; label: string }>;
+  onChange: (id: string) => void;
+  accent?: 'indigo' | 'amber';
+}> = ({ value, options, onChange, accent = 'indigo' }) => (
+  <div className="flex p-0.5 bg-zinc-100 rounded-lg gap-0.5">
+    {options.map((o) => (
+      <button
+        key={o.id}
+        onClick={() => onChange(o.id)}
+        className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all ${
+          value === o.id
+            ? accent === 'amber'
+              ? 'bg-amber-500 text-white shadow-sm'
+              : 'bg-indigo-600 text-white shadow-sm'
+            : 'text-zinc-400 hover:text-zinc-600'
+        }`}
+      >
+        {o.label}
+      </button>
+    ))}
+  </div>
+);
+
 const CaptionStyleSettings: React.FC<{
   captionStyle: CaptionStyle;
   setCaptionStyle: React.Dispatch<React.SetStateAction<CaptionStyle>>;
 }> = ({ captionStyle, setCaptionStyle }) => (
-  <div className="space-y-3 rounded-xl border border-amber-200/60 bg-amber-50/40 p-3">
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Caption Animation">등장 효과</label>
-      <div className="grid grid-cols-3 gap-2">
-        {ANIM_OPTIONS.map((o) => {
-          const cur = captionStyle.animation ?? 'none';
-          return (
-            <button
-              key={o.id}
-              onClick={() => setCaptionStyle({ ...captionStyle, animation: o.id })}
-              title={`${o.label} 효과 적용`}
-              className={`py-1.5 text-[10px] font-black rounded-xl border transition-all ${
-                cur === o.id
-                  ? 'bg-amber-500 border-amber-500 text-white shadow'
-                  : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
-              }`}
-            >
-              {o.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Font Size">
-        Caption Size
-        <span className="text-amber-600">{captionStyle.font_size}px</span>
-      </label>
-      <input
-        title="Caption Font Size"
-        placeholder="Caption Font Size"
-        type="range"
-        min="8"
-        max="40"
+  <div className="space-y-2">
+    <PanelSection title="모양" hint="크기·색·외곽선" defaultOpen accent="amber">
+      <SliderField
+        label="크기"
         value={captionStyle.font_size}
-        onChange={(e) => setCaptionStyle({ ...captionStyle, font_size: parseInt(e.target.value) })}
-        className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-amber-500"
+        min={8}
+        max={40}
+        suffix="px"
+        accent="amber"
+        onChange={(v) => setCaptionStyle({ ...captionStyle, font_size: Math.round(v) })}
       />
-    </div>
-
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Y Position">
-        Caption Y
-        <span className="text-amber-600">{captionStyle.y_offset}%</span>
-      </label>
-      <input
-        title="Caption Y Position"
-        placeholder="Caption Y Position"
-        type="range"
-        min="0"
-        max="40"
-        value={captionStyle.y_offset}
-        onChange={(e) => setCaptionStyle({ ...captionStyle, y_offset: parseInt(e.target.value) })}
-        className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-amber-500"
-      />
-    </div>
-
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Text Color">Caption Color</label>
-      <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
-        <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-          <input
-            title="Caption Text Color"
-            placeholder="Caption Text Color"
-            type="color"
-            value={toColorInputValue(captionStyle.color)}
-            onChange={(e) => setCaptionStyle({ ...captionStyle, color: e.target.value })}
-            className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
-          />
-        </div>
-        <div className="flex-1">
-          <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">{captionStyle.color}</span>
-          <p className="text-[8px] text-zinc-500 font-bold uppercase mt-0.5">Hex Code</p>
-        </div>
-      </div>
-    </div>
-
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Stroke">
-        Caption 외곽선
-        <span className="text-amber-600">{captionStyle.stroke_width ?? 0}px</span>
-      </label>
-      <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
-        <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-          <input
-            title="Caption Stroke Color"
-            type="color"
-            value={captionStyle.stroke_color === 'transparent' ? '#000000' : toColorInputValue(captionStyle.stroke_color)}
-            onChange={(e) => setCaptionStyle({ ...captionStyle, stroke_color: e.target.value })}
-            className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
-          />
-        </div>
-        <input
-          title="Caption Stroke Width"
-          type="range"
-          min="0"
-          max="6"
-          step="0.5"
-          value={captionStyle.stroke_width ?? 0}
-          onChange={(e) => setCaptionStyle({ ...captionStyle, stroke_width: parseFloat(e.target.value) })}
-          className="flex-1 h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-amber-500"
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">글자색</span>
+        <ColorField
+          title="Caption Text Color"
+          value={captionStyle.color}
+          onChange={(v) => setCaptionStyle({ ...captionStyle, color: v })}
         />
       </div>
-    </div>
-
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Caption Background">
-        Caption BG
-        <button
-          onClick={() => setCaptionStyle({ ...captionStyle, bg_color: captionStyle.bg_color === 'transparent' ? 'rgba(0,0,0,0.45)' : 'transparent' })}
-          className="text-amber-600 hover:text-amber-700"
-          title="배경 투명 전환"
-        >
-          {captionStyle.bg_color === 'transparent' ? '투명 → 배경켬' : '배경끔'}
-        </button>
-      </label>
-      {captionStyle.bg_color !== 'transparent' && (
-        <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
-          <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-            <input
-              title="Caption Background Color"
-              placeholder="Caption Background Color"
-              type="color"
-              value={toColorInputValue(captionStyle.bg_color)}
-              onChange={(e) => setCaptionStyle({ ...captionStyle, bg_color: e.target.value })}
-              className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
-            />
-          </div>
-          <div className="flex-1">
-            <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">{captionStyle.bg_color}</span>
-            <p className="text-[8px] text-zinc-500 font-bold uppercase mt-0.5">Hex Code</p>
-          </div>
+      <div className="space-y-1">
+        <SliderField
+          label="외곽선"
+          value={captionStyle.stroke_width ?? 0}
+          min={0}
+          max={6}
+          step={0.5}
+          suffix="px"
+          accent="amber"
+          onChange={(v) => setCaptionStyle({ ...captionStyle, stroke_width: v })}
+        />
+        <ColorField
+          title="Caption Stroke Color"
+          value={captionStyle.stroke_color === 'transparent' ? '#000000' : (captionStyle.stroke_color ?? '#000000')}
+          onChange={(v) => setCaptionStyle({ ...captionStyle, stroke_color: v })}
+        />
+      </div>
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">모서리</span>
+        <Segmented
+          accent="amber"
+          value={captionStyle.border_radius ?? 'square'}
+          options={[
+            { id: 'square', label: '각진' },
+            { id: 'round', label: '둥근' },
+            { id: 'pill', label: '알약' },
+          ]}
+          onChange={(id) => setCaptionStyle({ ...captionStyle, border_radius: id as 'square' | 'round' | 'pill' })}
+        />
+      </div>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[9px] font-bold text-zinc-500">배경</span>
+          <button
+            onClick={() => setCaptionStyle({
+              ...captionStyle,
+              bg_color: captionStyle.bg_color === 'transparent' ? 'rgba(0,0,0,0.45)' : 'transparent',
+            })}
+            className={`px-2 py-0.5 rounded-md text-[9px] font-black transition-all ${
+              captionStyle.bg_color === 'transparent'
+                ? 'bg-zinc-100 text-zinc-500'
+                : 'bg-amber-500 text-white'
+            }`}
+            title="배경 켜기/끄기"
+          >
+            {captionStyle.bg_color === 'transparent' ? '꺼짐' : '켜짐'}
+          </button>
         </div>
-      )}
-      <div className="space-y-1.5">
-        <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Caption Border Radius">
-          모서리 (Caption Radius)
-        </label>
-        <div className="flex p-0.5 bg-zinc-100 rounded-lg">
-          {([
-            ['square', '각진'],
-            ['round', '둥근'],
-            ['pill', '동그란'],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              onClick={() => setCaptionStyle({ ...captionStyle, border_radius: id })}
-              className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all ${
-                (captionStyle.border_radius ?? 'square') === id
-                  ? 'bg-amber-500 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-600'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        {captionStyle.bg_color !== 'transparent' && (
+          <ColorField
+            title="Caption Background Color"
+            value={captionStyle.bg_color ?? 'rgba(0,0,0,0.45)'}
+            onChange={(v) => setCaptionStyle({ ...captionStyle, bg_color: v })}
+          />
+        )}
+      </div>
+    </PanelSection>
+
+    <PanelSection title="위치·효과" accent="amber">
+      <SliderField
+        label="세로 위치"
+        value={captionStyle.y_offset}
+        min={0}
+        max={40}
+        suffix="%"
+        accent="amber"
+        onChange={(v) => setCaptionStyle({ ...captionStyle, y_offset: Math.round(v) })}
+      />
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">등장 효과</span>
+        <div className="grid grid-cols-3 gap-1">
+          {ANIM_OPTIONS.map((o) => {
+            const cur = captionStyle.animation ?? 'none';
+            return (
+              <button
+                key={o.id}
+                onClick={() => setCaptionStyle({ ...captionStyle, animation: o.id })}
+                title={`${o.label} 효과 적용`}
+                className={`py-1.5 text-[10px] font-bold rounded-lg border transition-all ${
+                  cur === o.id
+                    ? 'bg-amber-500 border-amber-500 text-white'
+                    : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
+                }`}
+              >
+                {o.label}
+              </button>
+            );
+          })}
         </div>
       </div>
-    </div>
+    </PanelSection>
   </div>
 );
 
@@ -1063,14 +1124,47 @@ const SUBTITLE_POSITIONS: Array<{ id: string; label: string; y: number }> = [
   { id: 'bottom', label: '하단', y: 85 },
 ];
 
+const SubtitlePresetGrid: React.FC<{
+  value: string;
+  presets: Record<string, SubtitlePreset>;
+  onPick: (id: string) => void;
+}> = ({ value, presets, onPick }) => {
+  const entries = Object.entries(presets) as Array<[string, SubtitlePresetDef]>;
+  return (
+    <div className="grid grid-cols-4 gap-1">
+      {entries.map(([id, preset]) => {
+        const active = value === id;
+        return (
+          <button
+            key={id}
+            onClick={() => onPick(id)}
+            title={`${preset.label} 스타일 적용`}
+            className={`rounded-lg border p-0.5 transition-all ${
+              active
+                ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500/30'
+                : 'bg-white border-zinc-200 hover:border-indigo-300'
+            }`}
+          >
+            <span className="flex items-center justify-center h-7 rounded-md bg-zinc-900 overflow-hidden px-0.5">
+              <span style={{ ...subtitlePreviewStyle(preset), fontSize: 12 }}>가</span>
+            </span>
+            <span className={`block mt-0.5 text-[8px] font-bold truncate text-center ${
+              active ? 'text-indigo-700' : 'text-zinc-500'
+            }`}>
+              {preset.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setSubtitleStyle, subtitlePresets, showSceneCaptions, setShowSceneCaptions, captionStyle, setCaptionStyle, show = 'all' }) => (
-  <div className="space-y-4">
+  <div className="space-y-2">
     {show !== 'subtitle' && (
-    <div className="flex items-center justify-between bg-amber-50/60 border border-amber-200/60 rounded-xl px-3 py-2.5">
-      <div>
-        <p className="text-[10px] font-black text-zinc-700">씬 자막 밴드 (상단 표시)</p>
-        <p className="text-[9px] text-zinc-500 font-bold">Step2 씬 subtitle을 상단에 별도 표시</p>
-      </div>
+    <div className="flex items-center justify-between bg-amber-50/60 border border-amber-200/60 rounded-xl px-3 py-2">
+      <span className="text-[10px] font-black text-zinc-700">상단 씬 자막</span>
       <button
         onClick={() => setShowSceneCaptions(!showSceneCaptions)}
         title="씬 자막 표시 전환"
@@ -1085,230 +1179,158 @@ const SubtitleSettings: React.FC<SubtitleSettingsProps> = ({ subtitleStyle, setS
     )}
     {show !== 'caption' && (
     <>
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Presets">자막 스타일 (하단 공통)</label>
-      <SubtitlePresetSelect
+    <PanelSection title="프리셋" hint="자막 스타일" defaultOpen={show === 'all'}>
+      <SubtitlePresetGrid
         value={subtitleStyle.preset}
-        onChange={(id) => {
+        presets={subtitlePresets}
+        onPick={(id) => {
           const preset = (subtitlePresets as Record<string, Partial<typeof subtitleStyle>>)[id];
           if (preset) setSubtitleStyle({ ...subtitleStyle, preset: id, ...preset });
         }}
       />
-      <p className="text-[9px] text-zinc-400 leading-relaxed">
-        글자 크기·위치 조정은 &lsquo;제작 설정 &gt; 자막&rdquo;에서 합니다.
-      </p>
-    </div>
+    </PanelSection>
 
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Font Size">
-        크기
-        <span className="text-indigo-500">{subtitleStyle.font_size}px</span>
-      </label>
-      <input
-        title="Font Size"
-        placeholder="Font Size"
-        type="range"
-        min="10"
-        max="100"
+    <PanelSection title="텍스트" defaultOpen>
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">폰트</span>
+        <select
+          value={subtitleStyle.font}
+          onChange={(e) => setSubtitleStyle({ ...subtitleStyle, font: e.target.value })}
+          title="자막 폰트"
+          className="w-full h-8 rounded-lg border border-zinc-200 px-2 text-[11px] font-medium text-zinc-800 bg-white outline-none focus:ring-1 focus:ring-indigo-500"
+        >
+          {SUBTITLE_FONTS.map((f) => (
+            <option key={f} value={f}>{f}</option>
+          ))}
+        </select>
+      </div>
+      <SliderField
+        label="크기"
         value={subtitleStyle.font_size}
-        onChange={(e) => setSubtitleStyle({ ...subtitleStyle, font_size: parseInt(e.target.value) })}
-        className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
+        min={10}
+        max={100}
+        suffix="px"
+        onChange={(v) => setSubtitleStyle({ ...subtitleStyle, font_size: Math.round(v) })}
       />
-    </div>
-
-    <div className="space-y-1.5">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Subtitle Border Radius">
-        모서리
-      </label>
-      <div className="flex p-0.5 bg-zinc-100 rounded-lg">
-        {([
-          ['square', '각진'],
-          ['round', '둥근'],
-          ['pill', '동그란'],
-        ] as const).map(([id, label]) => (
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">정렬</span>
+        <Segmented
+          value={subtitleStyle.text_align ?? 'center'}
+          options={[
+            { id: 'left', label: '왼쪽' },
+            { id: 'center', label: '가운데' },
+            { id: 'right', label: '오른쪽' },
+          ]}
+          onChange={(id) => setSubtitleStyle({ ...subtitleStyle, text_align: id })}
+        />
+      </div>
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">글자색</span>
+        <ColorField
+          title="Text Color"
+          value={subtitleStyle.color}
+          onChange={(v) => setSubtitleStyle({ ...subtitleStyle, color: v })}
+        />
+      </div>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[9px] font-bold text-zinc-500">배경</span>
           <button
-            key={id}
-            onClick={() => setSubtitleStyle({ ...subtitleStyle, border_radius: id })}
-            className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all ${
-              (subtitleStyle.border_radius ?? 'square') === id
-                ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-600'
+            onClick={() => setSubtitleStyle({
+              ...subtitleStyle,
+              bg_color: subtitleStyle.bg_color === 'transparent' ? 'rgba(0,0,0,0.7)' : 'transparent',
+            })}
+            className={`px-2 py-0.5 rounded-md text-[9px] font-black transition-all ${
+              subtitleStyle.bg_color === 'transparent'
+                ? 'bg-zinc-100 text-zinc-500'
+                : 'bg-indigo-600 text-white'
             }`}
+            title="배경 추가/제거"
           >
-            {label}
+            {subtitleStyle.bg_color === 'transparent' ? '추가' : '켜짐'}
           </button>
-        ))}
-      </div>
-    </div>
-
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Text Color">글자색</label>
-      <div className="flex items-center gap-2.5 bg-zinc-50 p-2.5 rounded-xl border border-zinc-200">
-        <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-          <input
-            title="Text Color"
-            placeholder="Text Color"
-            type="color"
-            value={toColorInputValue(subtitleStyle.color)}
-            onChange={(e) => setSubtitleStyle({ ...subtitleStyle, color: e.target.value })}
-            className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
+        </div>
+        {subtitleStyle.bg_color !== 'transparent' && (
+          <ColorField
+            title="Background Color"
+            value={subtitleStyle.bg_color}
+            onChange={(v) => setSubtitleStyle({ ...subtitleStyle, bg_color: v })}
           />
-        </div>
-        <div className="flex-1">
-          <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">{subtitleStyle.color}</span>
-        </div>
+        )}
       </div>
-    </div>
+    </PanelSection>
 
-    <div className="space-y-3">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Position Preset">위치 (드래그로도 이동 가능)</label>
-      <div className="grid grid-cols-3 gap-2">
-        {SUBTITLE_POSITIONS.map((p) => {
-          const active = Math.abs(subtitleStyle.y_offset - p.y) < 4;
+    <PanelSection title="모서리·외곽선">
+      <div className="space-y-1">
+        <span className="text-[9px] font-bold text-zinc-500">모서리</span>
+        <Segmented
+          value={subtitleStyle.border_radius ?? 'square'}
+          options={[
+            { id: 'square', label: '각진' },
+            { id: 'round', label: '둥근' },
+            { id: 'pill', label: '알약' },
+          ]}
+          onChange={(id) => setSubtitleStyle({ ...subtitleStyle, border_radius: id as 'square' | 'round' | 'pill' })}
+        />
+      </div>
+      <div className="space-y-1">
+        <SliderField
+          label="외곽선"
+          value={subtitleStyle.stroke_width}
+          min={0}
+          max={5}
+          step={0.5}
+          suffix="px"
+          onChange={(v) => setSubtitleStyle({ ...subtitleStyle, stroke_width: v })}
+        />
+        <ColorField
+          title="Stroke Color"
+          value={subtitleStyle.stroke_color === 'transparent' ? '#000000' : subtitleStyle.stroke_color}
+          onChange={(v) => setSubtitleStyle({ ...subtitleStyle, stroke_color: v })}
+        />
+      </div>
+    </PanelSection>
+
+    <PanelSection title="위치" hint={`${subtitleStyle.y_offset}%`}>
+      <Segmented
+        value={SUBTITLE_POSITIONS.find((p) => Math.abs(subtitleStyle.y_offset - p.y) < 4)?.id ?? subtitleStyle.position}
+        options={SUBTITLE_POSITIONS.map((p) => ({ id: p.id, label: p.label }))}
+        onChange={(id) => {
+          const p = SUBTITLE_POSITIONS.find((x) => x.id === id);
+          if (p) setSubtitleStyle({ ...subtitleStyle, position: p.id, y_offset: p.y });
+        }}
+      />
+      <SliderField
+        label="세로 미세 조정"
+        value={subtitleStyle.y_offset}
+        min={0}
+        max={100}
+        suffix="%"
+        onChange={(v) => setSubtitleStyle({ ...subtitleStyle, y_offset: Math.round(v) })}
+      />
+    </PanelSection>
+
+    <PanelSection title="등장 효과" hint="렌더·CapCut 반영">
+      <div className="grid grid-cols-3 gap-1">
+        {ANIM_OPTIONS.map((o) => {
+          const cur = subtitleStyle.animation ?? 'none';
           return (
             <button
-              key={p.id}
-              onClick={() => setSubtitleStyle({ ...subtitleStyle, position: p.id, y_offset: p.y })}
-              title={`${p.label} (y ${p.y}%)`}
-              className={`py-2 text-[10px] font-black rounded-xl border transition-all ${
-                active
-                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                  : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:border-zinc-300'
-              }`}
-            >
-              {p.label}
-            </button>
-          );
-        })}
-      </div>
-      <p className="text-[9px] text-zinc-400 leading-relaxed">
-        밴드가 켜져 있어도 자막을 영상 프레임 위로 올릴 수 있습니다.
-      </p>
-    </div>
-
-    <details className="rounded-xl border border-zinc-200 bg-zinc-50/50 overflow-hidden">
-      <summary className="px-3 py-2.5 text-[10px] font-black text-zinc-600 uppercase tracking-widest cursor-pointer hover:text-indigo-600 select-none">
-        고급 설정 (폰트·정렬·외곽선·배경·미세 위치)
-      </summary>
-      <div className="px-3 pb-3 space-y-4">
-    <div className="space-y-2">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Font Family">폰트</label>
-      <select
-        value={subtitleStyle.font}
-        onChange={(e) => setSubtitleStyle({ ...subtitleStyle, font: e.target.value })}
-        title="자막 폰트"
-        className="w-full h-10 rounded-xl border border-zinc-200 px-3 text-sm font-medium text-zinc-800 bg-white outline-none focus:ring-1 focus:ring-indigo-500"
-      >
-        {SUBTITLE_FONTS.map((f) => (
-          <option key={f} value={f}>{f}</option>
-        ))}
-      </select>
-    </div>
-
-    <div className="space-y-2">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest" title="Text Align">정렬</label>
-      <div className="grid grid-cols-3 gap-2">
-        {[
-          { id: 'left', label: '왼쪽' },
-          { id: 'center', label: '가운데' },
-          { id: 'right', label: '오른쪽' },
-        ].map((a) => {
-          const cur = (subtitleStyle.text_align ?? 'center');
-          return (
-            <button
-              key={a.id}
-              onClick={() => setSubtitleStyle({ ...subtitleStyle, text_align: a.id })}
-              className={`py-2 text-[10px] font-black rounded-xl border transition-all ${
-                cur === a.id
-                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
+              key={o.id}
+              onClick={() => setSubtitleStyle({ ...subtitleStyle, animation: o.id })}
+              title={`${o.label} 효과 적용`}
+              className={`py-1.5 text-[10px] font-bold rounded-lg border transition-all ${
+                cur === o.id
+                  ? 'bg-indigo-600 border-indigo-500 text-white'
                   : 'bg-white border-zinc-200 text-zinc-600 hover:border-zinc-300'
               }`}
             >
-              {a.label}
+              {o.label}
             </button>
           );
         })}
       </div>
-    </div>
-
-    <div className="space-y-2">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Y-Offset fine tune">
-        세로 미세 조정
-        <span className="text-indigo-500">{subtitleStyle.y_offset}%</span>
-      </label>
-      <input
-        title="Y-Offset 미세 조정"
-        placeholder="Y-Offset"
-        type="range"
-        min="0"
-        max="100"
-        value={subtitleStyle.y_offset}
-        onChange={(e) => setSubtitleStyle({ ...subtitleStyle, y_offset: parseInt(e.target.value) })}
-        className="w-full h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
-      />
-    </div>
-
-    <div className="space-y-2">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Stroke">
-        외곽선
-        <span className="text-indigo-500">{subtitleStyle.stroke_width}px</span>
-      </label>
-      <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
-        <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-          <input
-            title="Stroke Color"
-            placeholder="Stroke Color"
-            type="color"
-            value={subtitleStyle.stroke_color === 'transparent' ? '#000000' : toColorInputValue(subtitleStyle.stroke_color)}
-            onChange={(e) => setSubtitleStyle({ ...subtitleStyle, stroke_color: e.target.value })}
-            className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
-          />
-        </div>
-        <input
-          title="Stroke Width"
-          placeholder="Stroke Width"
-          type="range"
-          min="0"
-          max="5"
-          step="0.5"
-          value={subtitleStyle.stroke_width}
-          onChange={(e) => setSubtitleStyle({ ...subtitleStyle, stroke_width: parseFloat(e.target.value) })}
-          className="flex-1 h-1.5 bg-zinc-200 rounded-full appearance-none cursor-pointer accent-indigo-600"
-        />
-      </div>
-    </div>
-
-    <div className="space-y-2">
-      <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest flex justify-between" title="Background">
-        배경 박스
-        <button
-          onClick={() => setSubtitleStyle({ ...subtitleStyle, bg_color: subtitleStyle.bg_color === 'transparent' ? 'rgba(0,0,0,0.7)' : 'transparent' })}
-          className="text-indigo-600 hover:text-indigo-700"
-          title="배경 투명 전환"
-        >
-          {subtitleStyle.bg_color === 'transparent' ? '배경 켜기' : '투명하게'}
-        </button>
-      </label>
-      {subtitleStyle.bg_color !== 'transparent' && (
-        <div className="flex items-center gap-2.5 bg-white p-2.5 rounded-xl border border-zinc-200">
-          <div className="w-8 h-8 rounded-lg overflow-hidden border border-zinc-300 shadow-sm shrink-0">
-            <input
-              title="Background Color"
-              placeholder="Background Color"
-              type="color"
-              value={toColorInputValue(subtitleStyle.bg_color)}
-              onChange={(e) => setSubtitleStyle({ ...subtitleStyle, bg_color: e.target.value })}
-              className="w-[150%] h-[150%] -translate-x-[15%] -translate-y-[15%] cursor-pointer border-none p-0 bg-transparent"
-            />
-          </div>
-          <div className="flex-1">
-            <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">{subtitleStyle.bg_color}</span>
-            <p className="text-[8px] text-zinc-500 font-bold uppercase mt-0.5">최종 렌더에도 반영됨</p>
-          </div>
-        </div>
-      )}
-    </div>
-      </div>
-    </details>
+    </PanelSection>
     </>
     )}
   </div>

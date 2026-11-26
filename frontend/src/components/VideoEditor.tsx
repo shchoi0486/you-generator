@@ -26,7 +26,7 @@ import type { LucideProps } from 'lucide-react';
 import { type AppContent, type SceneCandidates, type ScriptItem, type ProjectMeta, type SceneLayout, type CaptionStyle, type StickerItem, type BandLayout, assetUrl } from '../services/api';
 import { customStyles } from '../constants/data';
 import { radiusBorder } from './SubtitlePresetSelect';
-import { fitSubtitleLines } from '../utils/subtitleSplit';
+import { fitSubtitleLines, uniformSubtitleSize } from '../utils/subtitleSplit';
 import Timeline from './Timeline';
 import PropertiesPanel from './PropertiesPanel';
 
@@ -97,9 +97,11 @@ interface VideoEditorProps {
   audioEdit: {
     bgm_path: string | null;
     bgm_volume: number;
+    bgm_fade_in: number;
+    bgm_fade_out: number;
     sfx_list: { path: string, time: number, volume: number }[];
   };
-  setAudioEdit: React.Dispatch<React.SetStateAction<{ bgm_path: string | null; bgm_volume: number; sfx_list: { path: string, time: number, volume: number }[] }>>;
+  setAudioEdit: React.Dispatch<React.SetStateAction<{ bgm_path: string | null; bgm_volume: number; bgm_fade_in: number; bgm_fade_out: number; sfx_list: { path: string, time: number, volume: number }[] }>>;
   bgmLibrary: { name: string, path: string }[];
   sfxLibrary: { name: string, path: string }[];
   getTimelineRange: (data: ScriptItem[] | undefined, currentIdx: number) => { start: string, end: string, duration: string };
@@ -437,15 +439,56 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
     return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
   }, [aspectRatio]);
 
-  // 미리보기 글자 크기는 설정 px 그대로 보여준다 (읽고 만지는 맛).
-  // 렌더는 높이 비례로 키우므로(1080p 기준) 수치상 다르지만,
-  // 위치(%+중앙 앵커)·줄바꿈(80%)·스타일은 동일해서 자리 배치는 일치한다.
+  // 미리보기 ↔ 렌더 스케일. 설정 font_size는 1080p 기준 px인데 미리보기
+  // 스테지는 훨씬 작다(예: 폭 360px). 그대로 쓰면 화면 밖으로 나가 잘려
+  // '크기를 바꿔도 안 바뀌는 것처럼' 보인다(사용자 보고).
+  // 렌더는 target_size[1]/1080 배로 키우므로 미리보기도 같은 기준(1080)을 쓴다.
+  //   렌더:  44px × (1920/1080) = 78px  (1920 캔버스)
+  //   미리보기: 78px × (stageH/1920) = 44 × (stageH/1080)  ← 동일
+  const previewScale = useMemo(() => {
+    const stageH = stageSize.h > 0 ? stageSize.h : 0;
+    return stageH > 0 ? stageH / 1080 : 1;
+  }, [stageSize.h]);
+
+  // 자막 균일 크기 (렌더와 동일 규칙): 전 항목 fit 중 최소값으로 전 구간 일정.
+  // 항목별 shrink만 쓰면 긴 항목만 작아져 크기가 들쭉날쭉 보인다.
+  // canvas 실측(measureText)을 쓴다 — 렌더가 Pillow 실측을 쓰므로 추정이면
+  // 미리보기와 렌더가 어긋난다.
+  const subUniformFs = useMemo(() => {
+    const [canvasW] = canvasWH(aspectRatio);
+    // 렌더는 target_size[0]*0.8 을 폭 한도로 쓴다. 미리보기도 같은 비율로
+    // 환산해야 크기 판정이 어긋나지 않는다.
+    //   렌더 폭 한도: 1080*0.8 = 864px (1080 기준)
+    //   미리보기: 864 × (stageW/1080)
+    const width = (stageSize.w > 0 ? stageSize.w : canvasW) * 0.8;
+    const font = subtitleStyle.font || 'Noto Sans KR';
+    const weight = 'bold';
+    // 설정 px(1080p 기준) → 스테이지 px
+    const base = Math.max(1, subtitleStyle.font_size * previewScale);
+    let ctx: CanvasRenderingContext2D | null = null;
+    const measure = (text: string, fs: number): number => {
+      if (typeof document === 'undefined') return 0;
+      try {
+        if (!ctx) {
+          const cv = document.createElement('canvas');
+          ctx = cv.getContext('2d');
+        }
+        if (!ctx) return 0;
+        ctx.font = `${weight} ${fs}px "${font}"`;
+        return ctx.measureText(text || '').width;
+      } catch {
+        return 0;
+      }
+    };
+    return uniformSubtitleSize(
+      (srtData || []).map((s) => s.text), base, width, 1, measure);
+  }, [srtData, subtitleStyle.font_size, subtitleStyle.font, stageSize.w, aspectRatio, previewScale]);
 
   // Layout resizing states (percentages)
   const containerRef = useRef<HTMLDivElement>(null);
   const [leftWidth, setLeftWidth] = useState(22); // 좌/우 패널 축소로 미리보기 확대
   const [rightWidth, setRightWidth] = useState(22);
-  const [timelineHeight, setTimelineHeight] = useState(184); // 기본 타임라인 축소
+  const [timelineHeight, setTimelineHeight] = useState(224); // 트랙 5줄(자막·상단자막·영상·BGM·효과음)이 다 들어가야 함
 
   const startTimelineResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -1711,16 +1754,16 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                   }
                   const fitClass = effFit === 'fit' ? 'object-contain' : 'object-cover';
                   // 클립 모션을 장면 구간 길이에 맞춘다 (반복재생 금지).
-                  // 렌더와 동일 규칙: 길면 빠르게·짧으면(0.34배까지) 늦춰서 딱 맞추고,
-                  // 그보다 짧으면 원속도로 재생 후 마지막 프레임 유지
-                  // (= 렌더의 freeze-fill과 동일).
+                  // 렌더와 동일 규칙: 0.5x~2.0x 밴드 안에서만 속도 조절하고,
+                  // 밴드를 벗어나면 원속도 + 마지막 프레임 유지
+                  // (= 렌더의 freeze-fill과 동일). 밴드 밖 극단적 빠름/느림 금지.
                   // naturalDuration은 메타데이터 로드 후에 알 수 있어 함수로 둔다.
                   const rateFor = (el: HTMLVideoElement) => {
                     const dur = el.duration && isFinite(el.duration) ? el.duration : segLen;
                     const usable = Math.max(0.1, (trimOut ?? dur) - trimIn);
                     const seg = Math.max(0.1, segLen);
                     const r = usable / seg;
-                    if (r >= 0.34) return Math.min(4, r);
+                    if (r >= 0.5 && r <= 2) return r;
                     return 1;
                   };
                   return (
@@ -1955,12 +1998,11 @@ const VideoEditor: React.FC<VideoEditorProps> = ({
                 if (currentTime >= srt.start && currentTime <= srt.end) {
                   const isSelected = selectedItem?.type === 'subtitle' && selectedItem.id === srt.id;
                   const subAnim = ((subtitleStyle as { animation?: string }).animation ?? 'none');
-                  // 표시 크기는 설정 px 그대로 (설계 의도). 잘림(…)만 막는다:
-                  // 줄나눔을 '실제 표시 박스' 기준으로 계산해 2줄에 맞춘다.
+                  // 표시 크기는 전 항목 균일값 그대로 (설계 의도). 잘림(…)만 막는다:
+                  // 줄나눔을 '실제 표시 박스' 기준으로 계산해 1줄에 맞춘다 (렌더와 동일).
                   const [canvasW] = canvasWH(aspectRatio);
-                  const dispFont = Math.max(1, subtitleStyle.font_size);
                   const dispW = (stageSize.w > 0 ? stageSize.w : canvasW) * 0.8;
-                  const subFit = fitSubtitleLines(srt.text, dispFont, dispW, 2);
+                  const subFit = fitSubtitleLines(srt.text, subUniformFs, dispW, 1);
 const subLines = subFit.lines.join('\n');
                   const subFontSize = subFit.fontSize;
                   // 자막은 밴드 유무와 무관하게 캔버스 전체에 배치 가능
@@ -2081,11 +2123,20 @@ const subLines = subFit.lines.join('\n');
                 if (!capText) return null;
                 const isCapSelected = selectedItem?.type === 'caption' && selectedItem.id === sceneIdx;
                 const capAnim = ((captionStyle as { animation?: string }).animation ?? 'none');
-                // 고정 문구가 장면 밖(간격)에 뜨면 선택·이동 불가 (표시만)
-                const capLocked = sceneIdx === -1;
+                // 고정 문구는 '시작~끝 하나'라 위치·크기를 못 건다.
+                // 기존엔 장면 구간 안에서만 잠겨서, 씬이 바뀔 때마다
+                // 드래그로 옮기거나 클릭하면 씬 캡션 편집으로 빠졌다.
+                // 고정 모드면 항상 잠근다.
+                const capLocked = !!pinned || sceneIdx === -1;
                 const [capW] = canvasWH(aspectRatio);
-                const capDispFont = Math.max(1, captionStyle.font_size);
-                const capDispW = (stageSize.w > 0 ? stageSize.w : capW) * 0.8;
+                const capDispFont = Math.max(1, captionStyle.font_size * previewScale);
+                // 상단 밴드가 켜졌으면 캡션 폭은 밴드 폭을 쓴다(렌더와 동일).
+                // 안 그러면 캡션이 밴드 밖으로 나가 잘린다.
+                const _capBandOn = !!bandLayout?.enabled;
+                const _capBandW = _capBandOn
+                  ? (stageSize.w > 0 ? stageSize.w : capW) * 0.92
+                  : (stageSize.w > 0 ? stageSize.w : capW) * 0.8;
+                const capDispW = _capBandW;
                 const capFit = fitSubtitleLines(capText, capDispFont, capDispW, 3);
                 const capLines = capFit.lines.join('\n');
                 // CapCut 캡션처럼 흰 글자 + 검정 외곽선을 미리보기에도 그린다.
@@ -2104,7 +2155,10 @@ const subLines = subFit.lines.join('\n');
                   : '';
                 return (
                   <div
-                    key={`scenecap-${sceneIdx}-${capAnim}`}
+                    // 고정(핀) 모드면 씬이 바뀌어도 같은 요소여야 한다.
+                    // key에 sceneIdx를 넣으면 씬마다 DOM이 새로 만들어져
+                    // 등장 애니메이션이 매번 재실행된다(사용자 보고).
+                    key={pinned ? `scenecap-pinned-${capAnim}` : `scenecap-${sceneIdx}-${capAnim}`}
                     className="absolute flex justify-center text-center z-[90] pointer-events-none"
                     style={{ top: `${(() => {
                     // 밴드 활성 시 상단 밴드 안으로 가둔다 (렌더와 동일 규칙)
@@ -2114,7 +2168,11 @@ const subLines = subFit.lines.join('\n');
                     return t > 0
                       ? Math.min(Math.max(raw, Math.min(t * 0.3, 6)), t - Math.min(t * 0.3, 6))
                       : raw;
-                  })()}%`, left: '50%', transform: 'translate(-50%, -50%)', width: 'max-content', maxWidth: '80%' }}
+                  })()}%`, left: '50%', transform: 'translate(-50%, -50%)',
+                  // max-content + maxWidth 조합이면 긴 텍스트가 줄바꿈 없이
+                  // 잘린다(사용자 보고: '해안 글램핑 중 제일' 이 잘림).
+                  // 폭을 88%로 고정해 pre-line 개행이 먹히게 한다.
+                  width: '88%', maxWidth: '88%' }}
                   >
                     <span
                       onPointerDown={capLocked ? undefined : (e) => handleCaptionPointerDown(e, sceneIdx)}
