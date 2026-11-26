@@ -123,10 +123,14 @@ PROXY_SETTINGS: Dict[str, Dict[str, Any]] = {
 # 앱 공통 음성(Azure/Edge 규약) → 프로바이더 네이티브 음성
 #
 #   ko-KR-SunHiNeural   여성 밝음      →  Qwen cherry,  MiniMax female-shaonv
-#   ko-KR-JiMinNeural   여성 차분      →  Qwen sohee,   MiniMax female-tianxian
+#   ko-KR-JiMinNeural   여성 발랄      →  Qwen sohee,   MiniMax female-tianxian
 #   ko-KR-HyejinNeural  여성 중년      →  Qwen sunny,   MiniMax female-yue
 #   ko-KR-InJoonNeural  남성 밝음      →  Qwen aiden,   MiniMax male-qn-qingse
-#   ko-KR-SeoyunNeural  남성 차분      →  Qwen ryan,    MiniMax male-qn-jingying
+#   ko-KR-SeoyunNeural  여성 차분      →  Qwen serena,  MiniMax female-tianmei
+#   (서윤은 여성이다. 예전에 "남성 차분"으로 적고 남성 네이티브에 매핑돼
+#   여성 선택에 남성 목소리가 나가는 실측 버그가 있었다. DashScope 공식
+#   음성표: Serena=gentle young woman(female). MiniMax female-tianmei는
+#   프론트 목록에도 있는 여성 ID다.)
 #
 # ElevenLabs 는 voice ID 를 쓰는데 이 ID 는 계정마다 다르다(계정 API 로 조회).
 # 그래서 여기서 지어내지 않는다. 미매핑이면 호출 전에 명시적으로 실패시킨다.
@@ -136,15 +140,27 @@ NATIVE_VOICES: Dict[str, Dict[str, str]] = {
         "ko-KR-JiMinNeural": "sohee",
         "ko-KR-HyejinNeural": "sunny",
         "ko-KR-InJoonNeural": "aiden",
-        "ko-KR-SeoyunNeural": "ryan",
+        "ko-KR-SeoyunNeural": "serena",
     },
     "minimax_tts": {
         "ko-KR-SunHiNeural": "female-shaonv",
         "ko-KR-JiMinNeural": "female-tianxian",
         "ko-KR-HyejinNeural": "female-yue",
         "ko-KR-InJoonNeural": "male-qn-qingse",
-        "ko-KR-SeoyunNeural": "male-qn-jingying",
+        "ko-KR-SeoyunNeural": "female-tianmei",
     },
+}
+
+# 테이블 값 외에 그대로 통과시킬 네이티브 음성 ID.
+# 프론트 드롭다운에 노출된 것 중 테이블에 없는 것들이다. 여기서도 빠지면
+# resolve_voice 가 TTSError 를 던져 해당 프로바이더가 통째로 건너뛰어진다.
+# (실측: MiniMax 천미/징서/치우린, Qwen serena/vivian/bella/katerina/neil/
+# uncle_fu 선택 시 변환 불가로 스킵됐다.) API 무효 ID는 워커가 False 로
+# 돌려줘 체인이 다음 프로바이더로 넘어가니, 성별이 뒤바뀌는 일은 없다.
+NATIVE_EXTRA: Dict[str, set] = {
+    "qwen_tts": {"serena", "vivian", "bella", "katerina", "neil",
+                 "uncle_fu"},
+    "minimax_tts": {"male-qn-jingse", "female-qn-qiulin"},
 }
 
 # ElevenLabs voice ID (공개 기본값 아님 — 계정에 따라 다름)
@@ -218,8 +234,12 @@ def resolve_voice(provider: Dict[str, Any], voice: Optional[str]) -> str:
     if table is not None:
         if voice in table:
             return table[voice]
-        # 이미 네이티브 이름이면 통과(사용자가 직접 지정한 경우)
-        if voice in table.values():
+        # 이미 네이티브 이름이면 통과(사용자가 직접 지정한 경우).
+        # 'sohee|playful' 같은 스타일 접미사는 떼고 판별하고 원문 그대로
+        # 돌려준다(워커가 '|'를 직접 해석한다).
+        base = voice.split("|", 1)[0] if voice else voice
+        allowed = set(table.values()) | NATIVE_EXTRA.get(adapter, set())
+        if base in allowed:
             return voice
         raise TTSError(
             f"'{voice}' 음성을 {provider.get('label')} 로 변환할 수 없습니다. "

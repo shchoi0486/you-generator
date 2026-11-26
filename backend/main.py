@@ -159,6 +159,28 @@ async def get_cloudflare_usage():
 async def root():
     return {"status": "ok", "message": "AutoVideoSystem API is running"}
 
+
+@app.get("/health")
+async def health():
+    """헬스체크. 정적 응답 — 과금·LLM 호출 없음.
+
+    앱 코드는 /health 를 호출하지 않는데 외부(브라우저 확장·모니터링 등)가
+    주기적으로 폴링해 404 로그가 계시됐다(실측: uvicorn 로그). 정적 라우트
+    하나 두면 404 노이즈가 사라진다.
+    """
+    return {"ok": True}
+
+
+@app.get("/v1/models")
+async def v1_models_stub():
+    """OpenAI 호환 프로브용 빈 스텁. 정적 응답 — 과금·LLM 호출 없음.
+
+    외부 도구(로컬 AI 클라이언트·브라우저 확장 등)가 8000 포트를 OpenAI 호환
+    서버로 오인해 GET /v1/models 로 모델 목록을 폴링한다(실측: /health 직후
+    같은 연결로 404). 실제 모델 목록이 아니라 로그 노이즈 제거용 빈 리스트다.
+    """
+    return {"object": "list", "data": []}
+
 # Asset directory serving
 asset_dir = get_asset_dir()
 export_dir = get_export_dir()
@@ -327,6 +349,9 @@ class TravelClipsRequest(BaseModel):
     fit_mode: str = "fit"
     # 사진별 cover 크롭 중심 (무료 클립은 크롭을 굽지 않으므로 미사용, 호환용).
     anchors: List[float] = []
+    # AI: 클립 i의 끝 프레임을 사진 i+1로 줘서 연속성 있게 잇는다.
+    # providers.yaml 에 last_frame_field 가 있는 모델만 지원.
+    link_last_frames: bool = False
 
 
 class TravelMotionPromptsRequest(BaseModel):
@@ -334,6 +359,10 @@ class TravelMotionPromptsRequest(BaseModel):
     analysis: Optional[dict] = None
     hint: str = ""
     provider_id: str = ""
+    # 분석 때 본 사진 그대로면 비전 재호출 없이 analysis.shots 재사용 (토큰 0).
+    reuse_analysis: bool = False
+    analyzed_indices: List[int] = []
+    image_indices: List[int] = []
 
 
 class TravelFetchUrlRequest(BaseModel):
@@ -361,6 +390,8 @@ class SubtitleStyle(BaseModel):
 class AudioEditRequest(BaseModel):
     bgm_path: Optional[str] = None
     bgm_volume: float = 0.2
+    bgm_fade_in: float = 0.0
+    bgm_fade_out: float = 0.0
     sfx_list: List[dict] = []  # list of {path: str, time: float, volume: float}
 
 
@@ -434,7 +465,6 @@ async def tts_preview(request: TTSPreviewRequest):
             import azure.cognitiveservices.speech as speechsdk
         except ImportError:
             speechsdk = None
-        import edge_tts
         import hashlib
         import traceback
 
@@ -470,12 +500,14 @@ async def tts_preview(request: TTSPreviewRequest):
             }
 
         # 2. 베이스 파일이 존재하면 로컬 처리 시도 (0 토큰)
-        # 단, Edge TTS는 무료이므로 베이스를 거치지 않고 직접 생성하여 최고의 품질을 유지합니다.
         from core.tts_engine import adjust_audio_locally
         engine = request.engine or ""
-        is_edge = engine == 'edge' or (not engine and not config.get('use_azure_tts') and not config.get('use_openai_tts'))
+        # Edge 제거됨(2026-11-01). 옛 요청 engine='edge' 는 무료 로컬로 받는다.
+        if engine == "edge":
+            print("DEBUG: preview engine='edge' → supertonic 으로 대체 (Edge 제거됨)")
+            engine = "supertonic"
 
-        if not is_edge and os.path.exists(base_filepath) and os.path.getsize(base_filepath) > 0:
+        if os.path.exists(base_filepath) and os.path.getsize(base_filepath) > 0:
             print(f"DEBUG: Base preview exists. Adjusting locally (0 Tokens): {base_filename}")
             success = adjust_audio_locally(base_filepath, filepath, request.rate, request.pitch)
             if success:
@@ -484,29 +516,10 @@ async def tts_preview(request: TTSPreviewRequest):
                     "status": "success"
                 }
 
-        # 3. 베이스 파일도 없거나 Edge TTS인 경우 직접 생성
-        print(f"DEBUG: No base preview found or Edge engine. Generating version for {request.voice}")
+        # 베이스 파일도 없으면 직접 생성
+        print(f"DEBUG: No base preview found. Generating version for {request.voice}")
         success = False
         config = load_config()
-
-        # 3.1 Edge TTS (무료 - 직접 생성하여 속도/텐션 최상 품질 유지)
-        if is_edge:
-            try:
-                from core.tts_engine import edge_tts_worker
-                success = await edge_tts_worker(request.text, request.voice, filepath, rate=current_rate, pitch=current_pitch)
-
-                if success and os.path.exists(filepath) and os.path.getsize(filepath) > 0:
-                    print(f"DEBUG: Edge TTS Success via edge_tts_worker! File size: {os.path.getsize(filepath)}")
-                    return {
-                        "audio_url": f"/assets/previews/{filename}",
-                        "status": "success"
-                    }
-                else:
-                    print("DEBUG: Edge TTS via worker failed to create file or file is empty")
-            except Exception as e:
-                print(f"DEBUG: Edge TTS Preview Exception: {e}")
-                import traceback
-                traceback.print_exc()
 
         # 3.2 OpenAI Base Generation
         if not success and (engine == 'openai' or (not engine and config.get('use_openai_tts'))):
@@ -544,28 +557,7 @@ async def tts_preview(request: TTSPreviewRequest):
             success = await supertonic_tts_worker(request.text, request.voice, base_filepath, config,
                                                   rate=current_rate, pitch=current_pitch)
 
-        # 3.5 폴백: Edge TTS로 베이스 생성 (성별 인식 폴백 포함)
-        if not success:
-            try:
-                from core.tts_engine import edge_tts_worker
-                # 다른 엔진(MiniMax 등)의 음성 ID를 Edge에 그대로 넘기면
-                # Invalid voice가 된다 (실측: female-shaonv → Edge 호출).
-                # Edge 규격(ko-KR-...Neural)이 아니면 기본 목소리로.
-                import re as _re2
-                fb_voice = request.voice or ""
-                if not _re2.match(r"^[a-z]{2}-[A-Z]{2}-.+Neural$", fb_voice):
-                    print(f"DEBUG: Preview fallback voice map: {fb_voice} → ko-KR-SunHiNeural")
-                    fb_voice = "ko-KR-SunHiNeural"
-                # 폴백 시에도 현재 요청된 속도/피치 적용
-                success = await edge_tts_worker(request.text, fb_voice, base_filepath, rate=current_rate, pitch=current_pitch)
-                if success:
-                    # 폴백으로 생성된 파일이 베이스가 됨 (이미 속도/피치 반영됨)
-                    import shutil
-                    shutil.copy(base_filepath, filepath)
-            except Exception as e:
-                print(f"Fallback Edge TTS failed: {str(e)}")
-
-        # 3.6 폴백: Supertonic (로컬·무료·고품질). Edge 403 환경의 실질 대체재.
+        # 3.5 폴백: Supertonic (로컬·무료). Edge 제거됨(2026-11-01) 이후 무료 폴백이다.
         # gTTS(기계음)보다 먼저 시도한다.
         if not success:
             try:
@@ -578,7 +570,7 @@ async def tts_preview(request: TTSPreviewRequest):
             except Exception as e:
                 print(f"Supertonic fallback failed: {str(e)}")
 
-        # 3.7 최후 수단: gTTS (무료·키 불필요). Edge가 403으로 막힌 환경 대비.
+        # 3.6 최후 수단: gTTS (무료·키 불필요).
         # 아래 step 4가 속도/피치를 로컬로 맞춰주므로 여기선 베이스만 만든다.
         if not success:
             try:
@@ -593,13 +585,11 @@ async def tts_preview(request: TTSPreviewRequest):
         # 4. 베이스가 방금 생성되었다면, 요청한 속도/피치로 로컬 조절 수행
         if success and os.path.exists(base_filepath):
             print(f"DEBUG: Base generated. Now adjusting to Rate: {current_rate}, Pitch: {current_pitch}")
-            # Edge TTS는 이미 직접 생성되었으므로 (step 3.1) 건너뜀
-            if not is_edge:
-                adjust_success = adjust_audio_locally(base_filepath, filepath, current_rate, current_pitch)
-                if not adjust_success:
-                    # 조절 실패 시 베이스를 그대로 사용 (최소한 소리는 나게 함)
-                    import shutil
-                    shutil.copy(base_filepath, filepath)
+            adjust_success = adjust_audio_locally(base_filepath, filepath, current_rate, current_pitch)
+            if not adjust_success:
+                # 조절 실패 시 베이스를 그대로 사용 (최소한 소리는 나게 함)
+                import shutil
+                shutil.copy(base_filepath, filepath)
 
             if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
                 return {
@@ -611,7 +601,7 @@ async def tts_preview(request: TTSPreviewRequest):
         # 416이 난다 (실측). 정직하게 에러를 낸다.
         raise HTTPException(
             status_code=502,
-            detail="모든 TTS 엔진이 실패했습니다. Edge 403 차단 중이거나 키가 없습니다. "
+            detail="모든 TTS 엔진이 실패했습니다. 로컬 엔진 동작 실패이거나 키가 없습니다. "
                    "설정에서 TTS 키를 등록하거나 잠시 후 다시 시도하세요.")
     except Exception as e:
         print(f"ERROR in tts_preview: {str(e)}")
@@ -1322,6 +1312,7 @@ async def travel_build_clips(request: TravelClipsRequest):
             request.motion_prompts or None,
             request.fit_mode or "fit",
             request.anchors or None,
+            request.link_last_frames,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1347,6 +1338,9 @@ async def travel_motion_prompts(request: TravelMotionPromptsRequest):
             request.image_paths,
             analysis=request.analysis, hint=request.hint,
             provider_id=request.provider_id,
+            reuse_analysis=request.reuse_analysis,
+            analyzed_indices=request.analyzed_indices,
+            image_indices=request.image_indices,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1808,6 +1802,8 @@ class CapCutExportRequest(BaseModel):
     audio_path: str = ""       # 내레이션 mp3 (서버 경로 또는 /assets URL)
     bgm_path: str = ""
     bgm_volume: float = 0.2
+    bgm_fade_in: float = 0.0
+    bgm_fade_out: float = 0.0
 
 
 @app.post("/video/i2v")
@@ -1881,6 +1877,8 @@ async def export_capcut(request: CapCutExportRequest):
                 "audio_path": request.audio_path,
                 "bgm_path": request.bgm_path,
                 "bgm_volume": request.bgm_volume,
+                "bgm_fade_in": request.bgm_fade_in,
+                "bgm_fade_out": request.bgm_fade_out,
             })
         return await asyncio.get_event_loop().run_in_executor(None, _run)
     except HTTPException:

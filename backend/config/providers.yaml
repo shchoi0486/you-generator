@@ -602,10 +602,12 @@ video:
   # 이미지는 공개 http(s) URL 만 허용(Veo 는 ^https?:// 강제) → 어댑터가 로컬
   #   파일을 KIE 업로드 API 로 먼저 호스팅한다(24시간 후 삭제, 생성엔 충분).
   # 주의: Veo 프롬프트는 영어만 허용(한글이면 400). 우리 i2v 프롬프트는 영어다.
-  # 가격 출처: KIE 는 '영상당 크레딧' 과금(1크레딧=$0.005)이라 초당 환산은
-  #   길이 가정에 의존한다. cost_per_sec 는 표기를 위해 환산한 값이며 실측 전이다.
+  # 가격 출처: KIE 는 크레딧 과금(1크레딧=$0.005). 모델마다 단위가 다르다.
+  #   - 초당 과금: Kling/Wan/MiniMax/Seedance → cost_per_sec 사용
+  #   - 영상당 과금: Veo 3.1 → cost_per_video + price_mode: per_video
+  #   cost_per_sec 는 정렬·추정용 환산값이고, 화면 단가는 price_mode 를 따른다.
   kie_veo_3_1_lite:
-    label: "Veo 3.1 Lite (KIE)"
+    label: "Veo 3.1 Lite 720p (KIE, $0.15/영상)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "veo-3-1"
@@ -618,8 +620,10 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: [4, 6, 8]
-    cost_per_sec: 0.019
-    price_verified: "2026-10-17 (kie.ai/veo-3-1: 720p 30크레딧≈$0.15/영상, 1크레딧=$0.005) — 초 미표기, 8초 가정 시 $0.019/s"
+    cost_per_sec: 0.01875
+    cost_per_video: 0.15
+    price_mode: per_video
+    price_verified: "2026-10-23 (kie.ai/veo-3-1: Lite 720p 30크레딧≈$0.15/영상, 4·6·8초 동일)"
     res: "720p"
     max_sec: 8
     key_env: kie_api_key
@@ -629,11 +633,12 @@ video:
     enabled: true
     byok: true
     notes: >
-      Google 정가($0.05/s=₩276/8초 대비)보다 싸다고 주장하는 경로(영상당 과금).
-      실제 초당 환산은 실호출로 확인해야 한다. 프롬프트 영어 필수.
+      KIE Veo 3.1 은 초당이 아니라 '영상당' 과금이다(720p 30크레딧=$0.15).
+      4·6·8초 모두 같은 가격이라 cost_per_sec 는 8초 기준 환산값일 뿐이다.
+      화면 단가는 cost_per_video 를 우선 표시한다. 프롬프트 영어 필수.
 
   kie_veo_3_1_fast:
-    label: "Veo 3.1 Fast (KIE)"
+    label: "Veo 3.1 Fast 720p (KIE, $0.30/영상)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "veo-3-1"
@@ -646,8 +651,10 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: [4, 6, 8]
-    cost_per_sec: 0.05
-    price_verified: "2026-10-17 (kie.ai/v3-api-pricing: $0.40/8초 = 80크레딧)"
+    cost_per_sec: 0.0375
+    cost_per_video: 0.30
+    price_mode: per_video
+    price_verified: "2026-10-23 (kie.ai/veo-3-1: Fast 720p 60크레딧≈$0.30/영상, 4·6·8초 동일)"
     res: "720p"
     max_sec: 8
     key_env: kie_api_key
@@ -657,12 +664,12 @@ video:
     enabled: true
     byok: true
     notes: >
-      영상당 $0.40(8초) = $0.05/s. Google 직접 Fast($0.10/s)의 절반,
-      Google 직접 Lite($0.05/s)와 '같은' 값이다(±).
+      KIE Veo 3.1 Fast 는 영상당 $0.30(720p 60크레딧). 길이와 무관하다.
+      4·6·8초 모두 $0.30. cost_per_sec 는 8초 기준 환산값이다.
       프롬프트 영어 필수.
 
   kie_seedance_2_5:
-    label: "Seedance 2.5 (KIE)"
+    label: "Seedance 2.5 720p (KIE, $0.315/s)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "bytedance/seedance-2-5"
@@ -672,9 +679,9 @@ video:
     image_is_list: false
     prompt_field: "prompt"
     cost_per_sec: 0.315
-    price_verified: "2026-10-17 (KIE Seedance 2.5 720p ≈$0.315/s)"
+    price_verified: "2026-10-23 (kie.ai/seedance-2-5: 720p 영상입력 없음 63크레딧/s≈$0.315/s)"
     res: "720p"
-    max_sec: 10
+    max_sec: 30
     key_env: kie_api_key
     key_hint: "https://kie.ai/api-key"
     quality: 90
@@ -682,15 +689,16 @@ video:
     enabled: true
     byok: true
     notes: >
-      KIE 경유 Seedance 2.5. fal($0.473/s)보다 ~33% 저렴. 첫 프레임 i2v 는
-      first_frame_url 단일 필드를 쓴다(fal 과 스키마가 다름).
+      KIE 경유 Seedance 2.5. 720p 기준 영상 입력 없음 $0.315/s,
+      영상 입력 있음 $0.190/s(입력+출력 길이 합산 과금). fal($0.473/s)보다 저렴.
+      첫 프레임 i2v 는 first_frame_url 단일 필드를 쓴다(fal 과 스키마가 다름).
 
-  # ── KIE, 추가 모델 (슬러그 확정 · 가격 미측정) ─────────────────
-  # 슬러그/입력 필드는 docs.kie.ai 모델 문서(2026-10-17)에서 확인했다.
-  # 단가는 KIE 가 '영상당 크레딧'이라 초당 환산 근거가 없어 비워 둔다 →
-  # cost_per_sec 없음 = 화면에 '미측정' 으로 표시(0원으로 오해하지 않게).
+  # ── KIE, 추가 모델 ─────────────────────────────────────────
+  # 슬러그/입력 필드는 docs.kie.ai 모델 문서에서 확인했다.
+  # 가격은 2026-10-23 kie.ai 모델 페이지의 크레딧/s 표기를 $0.005/크레딧으로 환산.
+  # (KIE는 상위 충전 보너스로 실효 단가가 약 10% 더 낮을 수 있다.)
   kie_kling_3_0_omni:
-    label: "Kling 3.0 Omni (KIE) — 가격 미측정"
+    label: "Kling 3.0 Omni 720p (KIE, $0.07/s)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "kling-3.0-omni/image-to-video"
@@ -703,7 +711,8 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: [4, 6, 8]    # 실제 지원은 3~15 정수
-    price_verified: "미측정"
+    cost_per_sec: 0.07
+    price_verified: "2026-10-23 (kie.ai/kling-3-0: 720P 무음 14크레딧/s≈$0.07/s, 유음 18≈$0.09/s)"
     res: "720p"
     max_sec: 10
     key_env: kie_api_key
@@ -714,10 +723,10 @@ video:
     byok: true
     notes: >
       image_urls 배열(1장). i2v 단일샷은 aspect_ratio='auto' 만 허용.
-      단가는 KIE 크레딧 과금이라 미확인 — 실호출로만 알 수 있다.
+      720P 무음 $0.07/s, 유음 $0.09/s. 1080P는 무음 $0.09/s, 유음 $0.115/s.
 
   kie_wan_3_0:
-    label: "Wan 3.0 (KIE) — 가격 미측정"
+    label: "Wan 3.0 720P (KIE, $0.08/s)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "wan/3-0-video"
@@ -730,7 +739,8 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: [4, 6, 8]    # 실제 지원은 2~30
-    price_verified: "미측정"
+    cost_per_sec: 0.08
+    price_verified: "2026-10-23 (kie.ai/wan-3-0: 720P 16크레딧/s≈$0.08/s; 480P $0.04, 1080P $0.16)"
     res: "720P"
     max_sec: 10
     key_env: kie_api_key
@@ -741,10 +751,10 @@ video:
     byok: true
     notes: >
       first_frame_url 단일 필드. 오디오까지 생성되는 모델이라 audio:false 로
-      끈다(우리는 TTS 를 따로 얹는다). 단가 미측정.
+      끈다(우리는 TTS 를 따로 얹는다). 720P $0.08/s, 1080P $0.16/s.
 
   kie_minimax_h3:
-    label: "MiniMax H3 (KIE) — 가격 미측정"
+    label: "MiniMax H3 768P (KIE, $0.04/s)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "minimax-h3/image-to-video"
@@ -752,10 +762,12 @@ video:
       resolution: "768P"          # 768P(저렴) / 2K
     image_field: "first_frame_url"
     image_is_list: false
+    last_frame_field: "last_frame_url"   # 첫/끝 프레임 연속성 (KIE 문서 기준)
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: [4, 6, 8]    # 실제 지원은 4~15 정수
-    price_verified: "미측정"
+    cost_per_sec: 0.04
+    price_verified: "2026-10-23 (kie.ai/minimax-h3: 768P 8크레딧/s=$0.04/s; 2K 13크레딧/s=$0.065/s)"
     res: "768P"
     max_sec: 10
     key_env: kie_api_key
@@ -766,10 +778,11 @@ video:
     byok: true
     notes: >
       first_frame_url 단일 필드(또는 last_frame_url). resolution 은 768P/2K.
-      단가 미측정.
+      768P $0.04/s, 2K $0.065/s. 추가 이미지 입력은 6번째부터 $0.02/장.
+      last_frame_url 로 '다음 사진을 끝 프레임'으로 주면 클립 사이가 이어진다.
 
   kie_gemini_omni_flash:
-    label: "Gemini Omni 1.1 Flash (KIE) — 가격 미측정"
+    label: "Gemini Omni 1.1 Flash 720p (KIE, $0.315/4초~)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "google/gemini-omni-flash-1-1"
@@ -781,7 +794,15 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: ["4", "6", "8"]   # API 가 문자열 enum('4','6','8','10')
-    price_verified: "미측정"
+    cost_per_sec: 0.07875
+    cost_per_video: 0.315
+    price_mode: per_duration
+    cost_by_duration:
+      4: 0.315
+      6: 0.42
+      8: 0.525
+      10: 0.63
+    price_verified: "2026-10-23 (kie.ai/gemini-omni-1-1-flash: 720p 4s 63크레딧=$0.315, 6s $0.42, 8s $0.525, 10s $0.63)"
     res: "720p"
     max_sec: 10
     key_env: kie_api_key
@@ -793,7 +814,8 @@ video:
     notes: >
       first_frame_url 을 주면 image_urls 등과 동시 사용 불가(first-frame 모드).
       duration 은 문자열로 보내야 한다(allowed_seconds 를 문자열로 둠).
-      resolution 360p/720p/1080p/4k. 단가 미측정.
+      가격은 길이 티어: 4s $0.315 / 6s $0.42 / 8s $0.525 / 10s $0.63.
+      cost_per_video 는 기본 4초 기준이며, 6·8초는 notes 의 티어를 따른다.
 
   # KIE i2v 중 실측 최저가. 720p 무음 5초 = 20크레딧 ≈ $0.10 (=$0.02/s).
   kie_wan_2_6_flash:
@@ -826,10 +848,10 @@ video:
       Wan 2.6 Flash(빠른 티어). image_urls 배열(1장), duration 문자열, audio 필수.
       검증용 최저가 경로($0.10/5초). 표기 단가는 무음 720p 기준 실측.
 
-  # Seedance V1 Lite — 가장 저렴한 KIE 영상 모델(5초 $0.05, 10초 $0.10).
+  # Seedance V1 Lite — 720p 4.5크레딧/s = $0.0225/s.
   # 스키마: image_url(단일 스칼라), duration 문자열("5"/"10"), resolution 480p/720p/1080p.
   kie_seedance_v1_lite:
-    label: "Seedance V1 Lite (KIE, ≈$0.01/s)"
+    label: "Seedance V1 Lite 720p (KIE, $0.0225/s)"
     adapter: kie_i2v
     modes: [i2v]
     model_ref: "bytedance/v1-lite-image-to-video"
@@ -841,10 +863,10 @@ video:
     prompt_field: "prompt"
     duration_field: "duration"
     allowed_seconds: ["5", "10"]
-    cost_per_sec: 0.01
+    cost_per_sec: 0.0225
     price_verified: >
-      2026-10-17 (kie.ai/bytedance/seedance-v1: 5s=10크레딧≈$0.05, 10s=20크레딧≈$0.10;
-      1크레딧=$0.005)
+      2026-10-23 (kie.ai/bytedance/seedance-v1: Lite 720p 4.5크레딧/s=$0.0225/s;
+      480p 2크레딧/s=$0.010, 1080p 10크레딧/s=$0.050)
     res: "720p"
     max_sec: 10
     key_env: kie_api_key
@@ -855,8 +877,8 @@ video:
     byok: true
     notes: >
       ByteDance Seedance V1 Lite. image_url 단일 필드, duration 문자열.
+      720p 기준 5초=$0.1125, 10초=$0.225. 480p는 5초=$0.05.
       오디오 미지원. 다중샷 프롬프트는 "Multiple shots. ... [Cut to] ..." 형식을 쓴다.
-      숙소 이미지 기반 여행 쇼츠에 가장 가성비 좋은 경로.
 
 # ─────────────────────────────────────────────────────────────
 # 음성 (TTS)
@@ -865,21 +887,9 @@ tts:
   # ── 무료 · 키 불필요 ──────────────────────────────────────────
   # 실제로 동작하는 기본 엔진. 대본 생성만 하면 이것으로 충분하다.
   # 유료 TTS 는 이걸 대체한다(발음 자연스러움이 좋아진다).
-  edge_tts:
-    label: "Edge TTS (무료 · 키 불필요)"
-    adapter: edge_tts
-    enabled: true
-    key_env: null
-    cost_per_1m_chars: 0
-    tier_hint: "대본 생성만 하면 이것으로 충분합니다"
-    voice_hint: "ko-KR-*Neural 5종 (앱 기본 음성 그대로 사용)"
-    notes: >-
-      실측 2026-09-27: 단일 호출은 성공(11376B). 그러나 연속 호출하면
-      Microsoft 쪽 속도 제한에 걸려 "No audio was received" 로 실패한다.
-      재시도 2회(3초 간격) 후에도 실패. 20장면 대본은 중간에 끊길 수 있다.
-      tts_cache 가 있어 재실행은 0 토큰이지만 '첫 실행'은 취약하다.
-      실측 2026-10-12: 한국 네트워크에서 wss 핸드셰이크 403으로 차단됨.
-      막힌 환경에서는 아래 supertonic_tts 가 받는다.
+  # Edge TTS는 2026-11-01에 제거됨: MS 엔드포인트가 ko-KR 3종만 제공하고
+  # 403/속도제한이 잦아 "고른 목소리가 안 나옴" 민원이 반복됐다.
+  # 무료 기본은 Supertonic(로컬) → 막히면 gTTS 순이다.
 
   supertonic_tts:
     label: "Supertonic 3 (로컬·무료)"
@@ -920,6 +930,7 @@ tts:
     voice_hint: "cherry/sohee/sunny(여성) aiden/ryan(남성) — 자동 변환"
     quality: 82
     enabled: false           # 어댑터 통합이 아직 안 돼 있다. 현재는 use_qwen_tts 플래그로 분기.
+    price_verified: "미확인 (2026-01 대리점 aimlapi $13/100만자. 공식 DashScope가 미공개라 화면가는 추정치)"
 
   minimax_tts_turbo:
     label: "MiniMax Turbo"
@@ -933,6 +944,7 @@ tts:
     speed: fast
     enabled: false
     byok: true
+    price_verified: "2026-08 (공식 Turbo $60/HD $100 per 100만자)"
     notes: "저렴 TTS. 중국어 발음이 가장 자연스럽다."
 
   minimax_tts_hd:
@@ -947,6 +959,7 @@ tts:
     speed: medium
     enabled: false
     byok: true
+    price_verified: "2026-08 (공식 Turbo $60/HD $100 per 100만자)"
     notes: "고품질. Turbo 의 1.7배."
 
   elevenlabs_flash:
@@ -961,6 +974,7 @@ tts:
     speed: fast
     enabled: false
     byok: true
+    price_verified: "추정치 (2026-10 대리점가 Flash/Turbo 약 $40/v2 약 $80 per 100만자. 공식은 크레딧제라 요금제별 상이)"
     notes: "한국어는 중간. 가격은 MiniMax TTS 의 10배."
 
   elevenlabs_v2_v3:
@@ -975,6 +989,7 @@ tts:
     speed: medium
     enabled: false
     byok: true
+    price_verified: "추정치 (2026-10 대리점가 Flash/Turbo 약 $40/v2 약 $80 per 100만자. 공식은 크레딧제라 요금제별 상이)"
     notes: "최고 품질. 60초 영상 기준 약 7,000원 — 대부분 과금."
 
   azure_direct:
@@ -987,6 +1002,23 @@ tts:
     region_key: azure_speech_region
     quality: 80
     enabled: false           # azure_speech_key 가 비어 있다.
+    price_verified: "2026-11 (Azure/Google/Polly Neural 일괄 $16/100만자)"
+    notes: "공식가 $16/100만자. F0 무료 월 50만자는 상용 출력권이 제한적이라 양산용은 유료 권장."
+
+  typecast_tts:
+    label: "Typecast TTS"
+    adapter: typecast_tts
+    cost_per_1m_chars: 90.0
+    key_env: typecast_api_key
+    voice_hint: "actor_id (키 등록 후 목소리 목록 자동 로드)"
+    quality: 88
+    enabled: false           # typecast_api_key 가 비어 있다. 키 입력 후 켜진다.
+    byok: true
+    price_verified: "2026-11 (typecast.ai/pricing/api: Lite 초과 $9/10만=$90/100만자, 1크레딧=1자)"
+    notes: >-
+      키 항목(typecast_api_key)은 있었는데 tts 항목이 없어 설정 화면에
+      카드가 안 뜨고 키 입력이 불가능했다. 이 항목 추가로 카드+키 입력 노출.
+      구 API(/api/speak) 기준 구현이라 최신 API 변경 시 실측 필요.
 
 # ─────────────────────────────────────────────────────────────
 # 대본 (LLM)
