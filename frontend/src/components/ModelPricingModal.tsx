@@ -39,8 +39,8 @@ const Th: React.FC<{ children: React.ReactNode }> = ({ children }) => (
     {children}
   </th>
 );
-const Td: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <td className={`px-2.5 py-2 text-xs text-gray-700 border-t border-gray-100 ${className}`}>
+const Td: React.FC<{ children: React.ReactNode; className?: string; title?: string }> = ({ children, className = '', title }) => (
+  <td title={title} className={`px-2.5 py-2 text-xs text-gray-700 border-t border-gray-100 ${className}`}>
     {children}
   </td>
 );
@@ -187,29 +187,48 @@ const ModelPricingModal: React.FC<{
               <table className="w-full">
                 <thead>
                   <tr>
-                    <Th>모델</Th><Th>해상도</Th><Th>초당</Th><Th>5초</Th><Th>10초</Th><Th>상태</Th>
+                    <Th>모델</Th><Th>해상도</Th><Th>단가</Th><Th>5초</Th><Th>10초</Th><Th>상태</Th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.video.map((r) => {
                     const per = typeof r.usd === 'number' ? r.usd : 0;
+                    const flat = r.price_mode === 'per_video';
+                    const tiered = r.price_mode === 'per_duration';
+                    const tierNote = tiered && r.cost_by_duration
+                      ? Object.entries(r.cost_by_duration)
+                          .sort((a, b) => Number(a[0]) - Number(b[0]))
+                          .map(([sec, usd]) => `${sec}초 $${Number(usd).toFixed(3)}`)
+                          .join(' · ')
+                      : undefined;
                     return (
                       <tr key={r.id} className={per === 0 ? 'bg-emerald-50/40' : ''}>
                         <Td className="font-bold text-gray-800">
-                          {r.label}
+                          <span title={r.price_verified || undefined}>{r.label}</span>
                           {r.max_sec && (
                             <span className="ml-1 text-[10px] font-normal text-gray-400">최대 {r.max_sec}초</span>
                           )}
                         </Td>
                         <Td className="text-[11px] text-gray-500">{r.res || '-'}</Td>
-                        <Td className="tabular-nums font-semibold">
-                          {per === 0 ? '무료' : `$${per.toFixed(2)}`}
+                        <Td className="tabular-nums font-semibold" title={tierNote}>
+                          {per === 0 ? '무료'
+                            : flat ? `$${per.toFixed(3)}/영상`
+                            : tiered ? `$${per.toFixed(3)}~/영상`
+                            : `$${per.toFixed(3)}/초`}
                         </Td>
-                        <Td className="tabular-nums text-gray-500">
-                          {per === 0 ? '0원' : `${krw(per * 5, data.usd_krw)}`}
+                        <Td className="tabular-nums text-gray-500"
+                          title={flat ? '영상당 고정 — 길이와 무관' : undefined}>
+                          {per === 0 ? '0원'
+                            : flat ? krw(per, data.usd_krw)
+                            : tiered ? '길이별'
+                            : krw(per * 5, data.usd_krw)}
                         </Td>
-                        <Td className="tabular-nums text-gray-500">
-                          {per === 0 ? '0원' : `${krw(per * 10, data.usd_krw)}`}
+                        <Td className="tabular-nums text-gray-500"
+                          title={flat ? '영상당 고정 — 길이와 무관' : undefined}>
+                          {per === 0 ? '0원'
+                            : flat ? krw(per, data.usd_krw)
+                            : tiered ? '길이별'
+                            : krw(per * 10, data.usd_krw)}
                         </Td>
                         <Td><StatusBadge ready={r.ready} hasKey={r.has_key} enabled={r.enabled} /></Td>
                       </tr>
@@ -218,8 +237,9 @@ const ModelPricingModal: React.FC<{
                 </tbody>
               </table>
               <p className="mt-3 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                영상은 '길이 × 단가'입니다. 60초 전체에 적용하면 수만 원이므로
-                Ken Burns(무료)를 기본으로 하고 핵심 장면만 i2v 로 올리세요.
+                초당 모델은 '길이 × 단가', Veo 3.1은 '영상당 고정'(4·6·8초 동일),
+                Gemini Omni는 길이 티어(4초 $0.315 / 6초 $0.42 / 8초 $0.525)입니다.
+                모델명에 마우스를 올리면 확인 시점과 근거가 보입니다.
               </p>
             </>
           )}

@@ -214,7 +214,7 @@ if _saved_kie:
     ks.put("kie_api_key", _saved_kie)
 print("PASS: 환경변수(KIE_API_KEY)에서 KIE 키 해석")
 
-# ── 9. providers.yaml 추가 KIE 4종: 슬러그·입력필드·미측정 단가 ──
+# ── 9. providers.yaml 추가 KIE 4종: 슬러그·입력필드·단가 ──
 r.registry.resolve_key = lambda p: "KIEKEY"
 r.requests = FakeReq
 for mid, field, is_list in [
@@ -227,7 +227,9 @@ for mid, field, is_list in [
     assert p is not None, mid
     assert p.get("adapter") == "kie_i2v", (mid, p.get("adapter"))
     assert p.get("model_ref"), mid
-    assert p.get("cost_per_sec") is None, f"{mid} 는 단가 미측정이어야 한다"
+    assert float(p.get("cost_per_sec") or p.get("cost_per_video") or 0) > 0, \
+        f"{mid} 단가가 채워져야 한다"
+    assert p.get("price_verified") and p.get("price_verified") != "미측정", mid
     _cap.clear()
     url, data = r._adapter_kie_i2v(p, image_ref="https://cdn/x.jpg",
                                    prompt="slow push in", seconds=5)

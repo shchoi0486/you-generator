@@ -102,9 +102,14 @@ def _adapter_state(p: Dict[str, Any]) -> str:
 def _row(kind: str, p: Dict[str, Any]) -> Dict[str, Any]:
     """프론트 가격표 한 줄. 레지스트리 값을 문자열로 정규화한다."""
     usd_krw = registry.usd_krw()
+    price_mode = "per_unit"
     if kind == "video":
-        per = p.get("cost_per_sec")
-        unit = "초"
+        per_video = p.get("cost_per_video")
+        price_mode = p.get("price_mode") or (
+            "per_video" if per_video is not None else "per_sec")
+        per = per_video if price_mode in ("per_video", "per_duration") \
+            else p.get("cost_per_sec")
+        unit = "영상" if price_mode in ("per_video", "per_duration") else "초"
     elif kind == "tts":
         per = p.get("cost_per_1m_chars")
         unit = "100만자"
@@ -128,7 +133,10 @@ def _row(kind: str, p: Dict[str, Any]) -> Dict[str, Any]:
         "label": p.get("label") or p["id"],
         "adapter": p.get("adapter"),
         "unit": unit,
+        "price_mode": price_mode,
         "usd": per,
+        "cost_per_video": p.get("cost_per_video") if kind == "video" else None,
+        "price_verified": p.get("price_verified") or "",
         "krw": kr(per) if isinstance(per, (int, float)) else (p.get("cost_note") or "-"),
         "quality": p.get("quality"),
         "speed": p.get("speed"),
@@ -749,17 +757,26 @@ def _kind_rows(kind: str, tier: str) -> List[Dict[str, Any]]:
     final = head + enabled_rest + disabled
 
     out = []
-    unit = "초" if kind == "video" else (
-        "100만자" if kind == "tts" else "1M토큰" if kind == "llm" else "장")
     pin_set = {k.split("/", 1)[1] for k, v in provider_overrides.get_pinned().items()
                if v and k.startswith(f"{kind}/")}
     for p in final:
+        price_mode = "per_unit"
         if kind == "video":
-            usd = p.get("cost_per_sec")
+            price_mode = p.get("price_mode") or (
+                "per_video" if p.get("cost_per_video") is not None else "per_sec")
+            usd = (p.get("cost_per_video")
+                   if price_mode in ("per_video", "per_duration")
+                   else p.get("cost_per_sec"))
+            unit = "영상" if price_mode in ("per_video", "per_duration") else "초"
         elif kind == "tts":
             usd = p.get("cost_per_1m_chars")
+            unit = "100만자"
+        elif kind == "llm":
+            usd = p.get("cost_usd")
+            unit = "1M토큰"
         else:
             usd = p.get("cost_usd")
+            unit = "장"
         has_key = bool(p.get("key_env")) and registry.usable(p)
         ready = bool(p.get("enabled")) and registry.usable(p) \
             and _adapter_state(p) == "yes"
@@ -776,6 +793,14 @@ def _kind_rows(kind: str, tier: str) -> List[Dict[str, Any]]:
             "modes": p.get("modes") or [],
             "i2i_verified": p.get("i2i_verified"),
             "cost_usd": usd,
+            "cost_per_sec": p.get("cost_per_sec") if kind == "video" else None,
+        "cost_per_video": p.get("cost_per_video") if kind == "video" else None,
+        "cost_by_duration": p.get("cost_by_duration") if kind == "video" else None,
+        "allowed_seconds": p.get("allowed_seconds") if kind == "video" else None,
+            "cost_by_duration": p.get("cost_by_duration") if kind == "video" else None,
+            "allowed_seconds": p.get("allowed_seconds") if kind == "video" else None,
+            "price_mode": price_mode,
+            "price_verified": p.get("price_verified") or "",
             "unit": unit,
             # 단가 미측정(None)은 '별도/미측정' 으로 남긴다. 0 으로 반올림하면
             # 화면이 '무료' 로 잘못 표시한다.
@@ -788,6 +813,27 @@ def _kind_rows(kind: str, tier: str) -> List[Dict[str, Any]]:
             "ready": ready,
         })
     return out
+
+
+def _tier_cost(cost_by_duration: Any, seconds: int,
+               default: float) -> tuple[float, float]:
+    """길이별 요금표에서 실제로 청구될 티어를 고른다.
+
+    KIE처럼 4/6/8/10초만 지원하는 모델은 요청 초를 가장 가까운 티어로
+    스냅해서 계산해야 한다. 표가 없으면 기본값(첫 티어)을 쓴다.
+    """
+    if not isinstance(cost_by_duration, dict) or not cost_by_duration:
+        return float(default), 0.0
+    tiers: list[tuple[float, float]] = []
+    for k, v in cost_by_duration.items():
+        try:
+            tiers.append((float(k), float(v)))
+        except (TypeError, ValueError):
+            continue
+    if not tiers:
+        return float(default), 0.0
+    sec, usd = min(tiers, key=lambda kv: abs(kv[0] - float(seconds)))
+    return usd, sec
 
 
 def _project(rows: List[Dict[str, Any]], kind: str,
@@ -830,6 +876,23 @@ def _project(rows: List[Dict[str, Any]], kind: str,
         free_first = first["cost_usd"] == 0
         if free_first:
             detail.append(f"{first['label']} (무료) → Ken Burns 로 전 장면 처리")
+        elif first.get("price_mode") == "per_duration":
+            # Gemini Omni 처럼 길이 티어가 따로 있는 모델.
+            base = float(first.get("cost_per_video") or 0)
+            unit_cost, sec = _tier_cost(
+                first.get("cost_by_duration"), i2v_sec, base)
+            cost = unit_cost * i2v_scenes
+            use_sec = int(sec) if sec else i2v_sec
+            detail.append(
+                f"{first['label']} ${unit_cost}/영상({use_sec}초) × "
+                f"{i2v_scenes}장면 = ${cost:.3f}")
+        elif first.get("price_mode") == "per_video" \
+                and first.get("cost_per_video") is not None:
+            # Veo 3.1 처럼 길이와 무관하게 '영상당' 과금되는 모델.
+            cost = (first["cost_per_video"] or 0) * i2v_scenes
+            detail.append(
+                f"{first['label']} ${first['cost_per_video']}/영상 × "
+                f"{i2v_scenes}장면 = ${cost:.3f}")
         else:
             # 유료 영상은 '핵심 장면' 에만 쓴다. 전 장면이면 폭발한다.
             cost = (first["cost_usd"] or 0) * i2v_sec * i2v_scenes

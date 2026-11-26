@@ -160,6 +160,12 @@ def _adapter_fal_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: int,
 
     url_img = _public_image_url(image_ref, "")
     args: Dict[str, Any] = {"prompt": prompt or "", "image_url": url_img}
+    # 첫/끝 프레임 연속성: 필드명은 모델마다 다르므로 providers.yaml 에서 지정한다.
+    # (지정이 없으면 아무것도 보내지 않는다 → 기존 동작 그대로)
+    _lf = kw.get("last_image_ref")
+    _lf_field = p.get("last_frame_field")
+    if _lf and _lf_field:
+        args[_lf_field] = _public_image_url(_lf, "")
     if kw.get("res") is not None:
         args["resolution"] = kw["res"]
     elif p.get("res"):
@@ -634,6 +640,16 @@ def _adapter_kie_i2v(p: Dict[str, Any], *, image_ref, prompt: str, seconds: int,
     img_field = p.get("image_field") or "image_urls"
     inp[img_field] = [url_img] if p.get("image_is_list") else url_img
 
+    # 끝 프레임(연속성): providers.yaml 의 last_frame_field 가 있을 때만 보낸다.
+    # 모델이 지원하지 않는 필드를 넣으면 422 로 과금 없이 실패하므로 opt-in.
+    _lf = kw.get("last_image_ref")
+    _lf_field = p.get("last_frame_field")
+    if _lf and _lf_field:
+        url_last, lf_err = _kie_upload(key, _lf, p.get("upload_url") or _KIE_UPLOAD)
+        if lf_err:
+            return None, f"끝 프레임 업로드 실패: {lf_err}"
+        inp[_lf_field] = [url_last] if p.get("last_frame_is_list") else url_last
+
     dfield = p.get("duration_field")
     if dfield:
         allowed = p.get("allowed_seconds") or []
@@ -763,12 +779,30 @@ def generate_i2v(image_ref, output_path: str, *, provider_id: str, prompt: str =
         with open(output_path, "wb") as f:
             f.write(data)
         registry.mark_health(p["id"], True)
+        cpv = p.get("cost_per_video")
         cps = p.get("cost_per_sec")
-        if cps is None:
-            print(f"[i2v] {p['id']} 성공 {time.time() - t0:.1f}s 가격 미측정 "
+        mode = p.get("price_mode") or (
+            "per_video" if cpv is not None else "per_sec")
+        if mode == "per_duration":
+            tiers = p.get("cost_by_duration") or {}
+            try:
+                sec_key, tier_usd = min(
+                    ((float(k), float(v)) for k, v in tiers.items()),
+                    key=lambda kv: abs(kv[0] - float(seconds)))
+                cpv, tier_sec = tier_usd, int(sec_key)
+            except (TypeError, ValueError, AttributeError):
+                tier_sec = seconds
+        if cpv is not None and mode in ("per_video", "per_duration"):
+            shown = f"${float(cpv):.3f}/영상"
+            if mode == "per_duration":
+                shown += f"({tier_sec}초)"
+            print(f"[i2v] {p['id']} 소요 {time.time() - t0:.1f}s "
+                  f"{shown} -> {os.path.basename(output_path)}")
+        elif cps is None:
+            print(f"[i2v] {p['id']} 소요 {time.time() - t0:.1f}s 비용 미측정 "
                   f"-> {os.path.basename(output_path)}")
         else:
-            print(f"[i2v] {p['id']} 성공 {time.time() - t0:.1f}s "
+            print(f"[i2v] {p['id']} 소요 {time.time() - t0:.1f}s "
                   f"${float(cps) * seconds:.3f} -> {os.path.basename(output_path)}")
         return output_path
     if url and isinstance(url, str) and url.startswith(("http://", "https://")):
@@ -806,6 +840,9 @@ def i2v_availability() -> Dict[str, Any]:
             "needs_key": bool(p.get("key_env")),
             "key_env": p.get("key_env"),
             "cost_per_sec": p.get("cost_per_sec"),
+            "cost_per_video": p.get("cost_per_video"),
+            "price_mode": p.get("price_mode") or (
+                "per_video" if p.get("cost_per_video") is not None else "per_sec"),
             "res": p.get("res"),
             "max_sec": p.get("max_sec"),
         })
