@@ -1,11 +1,13 @@
 /** 자막 의미·호흡 단위 분할 (순수 함수 — App.tsx와 미리보기·렌더가 함께 쓴다).
- *  9:16은 한 조각 2줄·줄당 8~10자 목표.
+ *  9:16은 한 조각 1줄·목표 12자·상한 12자(엄수). 음성 호흡에 맞춰 한 줄씩 바뀐다.
+ *  상한을 엄수하는 이유: 백엔드가 쉼 반영 타이밍으로 청크 SRT를 emit하는데,
+ *  로드 경로가 상한 초과분을 재분할하면(글자수 비례) 쉼 반영이 깨진다.
  *  순서:
  *  1) 문장부호(,.!?~…) 뒤에서 절로 나눈다 — "풀빌라," 같은 호흡 경계가 우선
  *  2) 절을 maxChars 안에서 합친다 (탐욕)
  *  3) 구두점 없는 장문은 어절 탐욕(packWordsGreedy)으로 — 단어 중간 절단 금지
- *  4) 막조각이 6자 미만이면 앞과 합치고, "장 건졌네요."처럼 1~2자 어절로
- *     시작하면 윗조각 끝어절을 내려준다 (외톨이 해소의 반대 방향)
+ *  4) 막조각이 5자 미만이면 앞과 합친다. 조사/어미(NO_START)로 시작하면
+ *     윗조각 끝어절을 내려준다 (외톨이 해소의 반대 방향). 상한은 엄수한다.
  *  기계적 글자수 절단("여수에서 꿈꾸던 오션뷰" + "풀빌라, 드디어…") 방지용. */
 export const splitSubtitleText = (text: string, maxChars: number): string[] => {
   const t = (text || '').trim().replace(/\s+/g, ' ');
@@ -18,14 +20,16 @@ export const splitSubtitleText = (text: string, maxChars: number): string[] => {
     const seg = ((parts[k] || '') + (parts[k + 1] || '')).trim();
     if (seg) clauses.push(seg);
   }
-  if (clauses.length <= 1) return fixTail(packWordsGreedy(t, maxChars), maxChars);
+  if (clauses.length <= 1) return repairNoStart(fixTail(packWordsGreedy(t, maxChars), maxChars), maxChars);
   // 2) 절 합치기
   const chunks: string[] = [];
   let cur = '';
   for (const c of clauses) {
     if (c.length > maxChars) {
       if (cur) { chunks.push(cur); cur = ''; }
-      chunks.push(...packWordsGreedy(c, maxChars));
+      // 절 단위로도 후처리한다 — 막조각("안 나왔어요.")이 중간에 묻히면
+      // 끝조각 규칙이 닿지 않아 의미가 깨진다. 절은 호흡 단위라 안에서 고친다.
+      chunks.push(...repairNoStart(fixTail(packWordsGreedy(c, maxChars), maxChars), maxChars));
       continue;
     }
     if (!cur) cur = c;
@@ -33,16 +37,56 @@ export const splitSubtitleText = (text: string, maxChars: number): string[] => {
     else { chunks.push(cur); cur = c; }
   }
   if (cur) chunks.push(cur);
-  return fixTail(chunks, maxChars);
+  return repairNoStart(fixTail(chunks, maxChars), maxChars);
+};
+
+/** 절대 청크 첫 어절이 되면 안 되는 말들 (조사·어미·의존 기능어).
+ *  어절 경계 탐욕 채우기에서 "수영장은"은 한 어절이라 안 깨지지만,
+ *  띄어쓰기된 "요/다/고"나 구두점 분리 잔여가 조각 머리에 오면 의미가 깨진다.
+ *  끝자리 독립 어절("바다", "없을")은 일부러 뺐다 — 호흡으로 두어도 된다. */
+const NO_START = new Set([
+  '은', '는', '이', '가', '을', '를', '에', '의', '도', '만', '요', '다',
+  '고', '야', '로', '으로', '과', '와', '에서', '에게', '한테', '께',
+  '부터', '까지', '조차', '마저', '밖에', '뿐', '라도', '이나', '나',
+  '처럼', '만큼', '보다', '하고', '습니다', '입니까', '었다', '겠다',
+  '겠', '었', '네', '데', '지', '죠', '게', '껄', '려고', '며', '면서',
+  '으니', '니까', '지만',
+]);
+
+/** NO_START로 시작하는 청크 수리 (뒤로 붙이기 우선, 안 되면 앞으로 당기기).
+ *  둘 다 상한을 넘으면 손대지 않는다. */
+const repairNoStart = (chunks: string[], maxChars: number): string[] => {
+  for (let i = 1; i < chunks.length; i++) {
+    const toks = chunks[i].split(' ');
+    if (toks.length <= 1 || !NO_START.has(toks[0])) continue;
+    if ((chunks[i - 1] + ' ' + toks[0]).length <= maxChars) {
+      chunks[i - 1] += ' ' + toks[0];
+      chunks[i] = toks.slice(1).join(' ');
+      if (!chunks[i]) { chunks.splice(i, 1); i--; }
+    } else {
+      const prev = chunks[i - 1].split(' ');
+      if (prev.length > 1) {
+        const moved = prev.pop() as string;
+        if ((moved + ' ' + chunks[i]).length <= maxChars) {
+          chunks[i - 1] = prev.join(' ');
+          chunks[i] = moved + ' ' + chunks[i];
+          if (!chunks[i - 1]) { chunks.splice(i - 1, 1); i--; }
+        }
+      }
+    }
+  }
+  return chunks.filter(Boolean);
 };
 
 /** 막조각 정리 (단일 절·복수 절 공통 후처리).
- *  4) 막조각이 6자 미만이면 앞과 합친다.
+ *  4) 막조각이 5자 미만이면 앞과 합친다.
  *  4b) 막조각 첫 어절이 1자("장", "것")면 윗조각 끝어절을 내려준다.
  *  2자 이상 명사·동사("바다", "없을")는 독립 어절이라 손대지 않는다. */
 const fixTail = (chunks: string[], maxChars: number): string[] => {
   // 4) 자투리 막조각 합치기
-  while (chunks.length >= 2 && chunks[chunks.length - 1].length < 6) {
+  // 병합해도 상한을 넘으면 그대로 둔다 (짧은 꼬리보다 타이밍 보존이 우선)
+  while (chunks.length >= 2 && chunks[chunks.length - 1].length < 5
+    && (chunks[chunks.length - 2] + ' ' + chunks[chunks.length - 1]).length <= maxChars) {
     const tail = chunks.pop() as string;
     chunks[chunks.length - 1] += ' ' + tail;
   }
@@ -50,10 +94,11 @@ const fixTail = (chunks: string[], maxChars: number): string[] => {
   if (chunks.length >= 2) {
     const lastToks = chunks[chunks.length - 1].split(' ');
     const prevToks = chunks[chunks.length - 2].split(' ');
+    // 상한 엄수: 내려줘도 maxChars를 넘으면 그대로 둔다 (로드 재분할 방지)
     if (lastToks.length > 1
-        && (lastToks[0].length <= 1 || /^[,.!?~…]/.test(lastToks[0]))
+        && (lastToks[0].length <= 1 || /^[,.!?~…]/.test(lastToks[0]) || NO_START.has(lastToks[0]))
         && prevToks.length > 1
-        && (prevToks[prevToks.length - 1] + ' ' + chunks[chunks.length - 1]).length <= maxChars + 6) {
+        && (prevToks[prevToks.length - 1] + ' ' + chunks[chunks.length - 1]).length <= maxChars) {
       const moved = prevToks.pop() as string;
       chunks[chunks.length - 2] = prevToks.join(' ');
       chunks[chunks.length - 1] = moved + ' ' + lastToks.join(' ');
@@ -109,7 +154,7 @@ export const packWordsGreedy = (text: string, maxChars: number): string[] => {
     if (i < words.length) {
       const toks = cur.split(' ');
       const lastTok = toks[toks.length - 1];
-      if (!isClauseEnd(lastTok) && isClauseEnd(words[i]) && (cur + ' ' + words[i]).length <= maxChars + 6) {
+      if (!isClauseEnd(lastTok) && isClauseEnd(words[i]) && (cur + ' ' + words[i]).length <= maxChars) {
         cur += ' ' + words[i++];
       }
     }
@@ -215,7 +260,7 @@ const wrapAtFont = (raw: string, fs: number, maxWidth: number): string[] => {
  *  미리보기가 같은 줄·같은 크기로 그려야 잘림(…)이 사라진다.
  *  최종 줄과 실제 사용한 폰트 크기를 돌려준다. */
 export const fitSubtitleLines = (
-  text: string, fontSize: number, maxWidth: number, maxLines = 2,
+  text: string, fontSize: number, maxWidth: number, maxLines = 1,
 ): { lines: string[]; fontSize: number } => {
   const raw = (text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const base = Math.max(1, fontSize || 20);
@@ -235,7 +280,100 @@ export const fitSubtitleLines = (
 };
 
 /** 렌더(_wrap_keep_all)와 같은 어절 줄바꿈 (호환용 — 줄만 필요할 때).
- *  maxLines: 하단 2 (렌더와 동일), 상단 3 (렌더와 동일). */
+ *  maxLines: 하단 1 (렌더와 동일), 상단 3 (렌더와 동일). */
 export const wrapKeepAll = (
-  text: string, fontSize: number, maxWidth: number, maxLines = 2,
+  text: string, fontSize: number, maxWidth: number, maxLines = 1,
 ): string[] => fitSubtitleLines(text, fontSize, maxWidth, maxLines).lines;
+
+/** SRT 텍스트 → 씬 번호 정렬 (탐욕 prefix 매칭, 공백 무시).
+ *  백엔드가 쉼 반영 타이밍으로 청크를 미리 쪼개 emit하는데, 엔트리 수와
+ *  씬 수가 다를 수 있다. 텍스트를 이어붙여 대본과 대조하면 위치와 무관하게 맞는다.
+ *  구버전 1:1 SRT(엔트리==씬 문장)도 같은 규칙으로 맞는다. 불일치 시 위치 기반. */
+export const alignChunkScenes = (
+  items: Array<{ text: string; scene?: number }>,
+  scriptTexts: string[],
+): number[] => {
+  const normFlat = (t: string) => (t || '').replace(/\s+/g, '');
+  const targets = scriptTexts.map(normFlat);
+  const out: number[] = new Array(items.length).fill(-1);
+  if (!targets.length) return out.map((_, i) => i);
+
+  // 문자 위치 기반 매칭: 대본 전체를 이어붙인 문자열에서 각 청크가
+  // 시작하는 위치를 찾고, 그 위치가 어느 대본 줄 구간에 속하는지 본다.
+  // (누적 비교는 청크가 대본 한 줄을 쪼갠 경우 정확하지만, 한 줄이 여러
+  //  청크로 나뉘면 '일치' 순간이 각 청크마다 안 와서 전부 마지막 씬으로
+  //  빠진다 — 위치 기반으로 바꾼다)
+  const lineStart: number[] = [];
+  const lineEnd: number[] = [];
+  let pos = 0;
+  for (const t of targets) {
+    lineStart.push(pos);
+    pos += t.length;
+    lineEnd.push(pos);
+  }
+  const all = targets.join('');
+
+  let cursor = 0;   // 다음 청크가 시작될 문자 위치
+  items.forEach((item, i) => {
+    if (typeof item.scene === 'number' && item.scene >= 0) { out[i] = item.scene; return; }
+    const piece = normFlat(item.text);
+    if (!piece) { out[i] = -1; return; }
+    // 현재 위치부터 찾는다 (순서 유지). 없으면 앞에서부터 찾는다.
+    let at = all.indexOf(piece, cursor);
+    if (at < 0) at = all.indexOf(piece);
+    if (at < 0) {
+      // 대본과 정확히 일치하지 않음(문자가 추가/삭제됨). 비율로 추정한다.
+      const ratio = all.length > 0 ? cursor / all.length : 0;
+      let k = 0;
+      for (let j = 0; j < lineEnd.length; j++) {
+        if (lineEnd[j] / (all.length || 1) >= ratio) { k = j; break; }
+        k = j;
+      }
+      out[i] = k;
+      cursor += piece.length;
+      return;
+    }
+    // 이 청크가 속한 대본 줄(끝을 넘어가면 다음 줄로)
+    let k = 0;
+    for (let j = 0; j < lineEnd.length; j++) {
+      if (at < lineEnd[j]) { k = j; break; }
+      k = j;
+    }
+    out[i] = k;
+    cursor = at + piece.length;
+  });
+  return out;
+};
+
+/** 전체 자막의 균일 폰트 크기 (렌더 _subtitle_uniform_size와 동일 규칙).
+ *  항목별 shrink는 긴 항목만 작아져서 크기가 들쭉날쭉 보인다.
+ *  전 항목 fit 크기 중 최소값을 쓰면 전 구간 일정 + 넘침 없음.
+ *  미리보기=렌더 일치를 위해 같은 값을 쓴다.
+ *
+ *  estimate=true(기본)면 폰트 추정폭으로 계산한다. 브라우저 실측
+ *  (estimate=false)을 쓰면 canvas measureText로 실제 폭을 재서 더 정확하다.
+ *  렌더는 Pillow 실측을 쓰므로 미리보기도 실측에 맞추는 게 일관적이다. */
+export const uniformSubtitleSize = (
+  texts: string[], fontSize: number, maxWidth: number, maxLines = 1,
+  measure?: (text: string, fontSize: number) => number,
+): number => {
+  const base = Math.max(1, fontSize || 20);
+  const limit = Math.max(1, maxWidth) * 0.94; // 렌더 _wrap_keep_all 과 동일
+  let fs = base;
+  for (const t of texts) {
+    if (!(t || '').trim()) continue;
+    if (measure) {
+      // 실측 폭이 한도를 넘는 항목이 있으면 비율로 크기를 낮춘다.
+      const lines = wrapAtFont((t || '').replace(/\r\n/g, '\n'), fs, limit);
+      const w = measure(lines.join('\n'), fs);
+      if (w > limit) {
+        fs = Math.max(8, Math.floor(fs * (limit / w)));
+      }
+      continue;
+    }
+    const r = fitSubtitleLines(t, base, maxWidth, maxLines);
+    if (r.fontSize < fs) fs = r.fontSize;
+    if (fs <= 8) break;
+  }
+  return fs;
+};

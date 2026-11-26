@@ -245,3 +245,17 @@ for _s in range(30):
 print("PASS: 방향별 효과 풀 (가로=좌우/줌, 세로=상하/줌)")
 
 print("\nALL PASS (test_kb_effects)")
+
+# ── 7. 풀 고갈까지 중복 없음 + seed 재현 (같은 영상 반복 방지) ──
+for _seed in (1, 7, 42):
+    _got = tl._pick_kb_effects(7, _seed, ["landscape"] * 4 + ["portrait"] * 3)
+    assert len(set(_got)) == 7, (_seed, _got)
+    assert all(_got[i] != _got[i + 1] for i in range(6)), _got
+    assert tl._pick_kb_effects(7, _seed, ["landscape"] * 4 + ["portrait"] * 3) == _got
+print("PASS: 풀 고갈까지 중복 없음 + seed 재현")
+# 풀 초과 시 최소 사용량 우선 (9종에 12개 요구 → 최대 2회씩)
+from collections import Counter as _C
+_got12 = tl._pick_kb_effects(12, 5)
+assert max(_C(_got12).values()) <= 2, _got12
+assert all(_got12[i] != _got12[i + 1] for i in range(11)), _got12
+print("PASS: 풀 초과 시 균등 분배 + 연속 중복 없음")
