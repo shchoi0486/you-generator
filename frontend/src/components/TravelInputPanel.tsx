@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Upload, X, Sparkles, ChevronDown, ChevronUp,
   Trash2, Check, Loader2, Link2, Clapperboard, FlaskConical, Download,
+  ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import { api, assetUrl } from '../services/api';
 import type { ShopVariantResult } from './ShopInputPanel';
@@ -25,7 +26,9 @@ export interface TravelImage {
   file?: File;
   serverPath?: string;
   serverUrl?: string;
-  analyze?: boolean
+  analyze?: boolean;
+  /** 어디서 담았는지 (직접 업로드 / 숙소 URL). 목록 배지 표시용. */
+  source?: 'upload' | 'url';
 }
 export interface TravelState {  images: TravelImage[];
   hint: string;
@@ -61,6 +64,11 @@ const AXIS_ROWS: Array<{ key: keyof TravelState['axes']; label: string; list: 'h
   { key: 'structure', label: '구조', list: 'structures' },
   { key: 'cta', label: 'CTA (마무리)', list: 'ctas' },
 ];
+
+/** 사진 배열 지문(순서·분석체크) — 분석 시점과 대본 생성 시점의 배열이 같은지 비교용. */
+const imageOrderSig = (imgs: TravelImage[]): string =>
+  imgs.map((x) => `${x.analyze ? 1 : 0}${String(x.preview).slice(-12)}`).join('|');
+
 
 const stepTitle = 'text-sm font-extrabold text-gray-900 flex items-center gap-2';
 const stepBadge = 'w-5 h-5 rounded-md bg-teal-600 text-white text-[11px] font-black flex items-center justify-center shrink-0';
@@ -164,7 +172,7 @@ const TravelInputPanel: React.FC<Props> = ({
     for (const f of Array.from(files)) {
       if (!f.type.startsWith('image/')) continue;
       if (state.images.length + imgs.length >= 10) break;
-      imgs.push({ preview: URL.createObjectURL(f), file: f, analyze: false });
+      imgs.push({ preview: URL.createObjectURL(f), file: f, analyze: false, source: 'upload' });
     }
     if (imgs.length) set('images', [...state.images, ...imgs]);
   };
@@ -247,7 +255,7 @@ const TravelInputPanel: React.FC<Props> = ({
           if (!isImg || blob.size < 2000) continue;
           const f = new File([blob], `stay_${Date.now()}_${files.length}.jpg`,
                              { type: blob.type || 'image/jpeg' });
-          files.push({ preview: URL.createObjectURL(f), file: f, analyze: false });
+          files.push({ preview: URL.createObjectURL(f), file: f, analyze: false, source: 'url' });
         } catch { /* 한 장 실패해도 나머지는 진행 */ }
       }
       if (!files.length) {
@@ -335,9 +343,12 @@ const TravelInputPanel: React.FC<Props> = ({
         }
         merged.highlights = union;
         merged.source = 'crawl+ai';
+        // 분석이 어느 사진 배열(순서·분석체크)에서 나왔는지 남긴다.
+        // 이후 배열이 바뀌면 shots↔사진 대응이 어긋나므로 비교해 경고한다.
+        merged.images_sig = imageOrderSig(state.images);
         set('analysis', merged);
       } else {
-        set('analysis', vision);
+        set('analysis', { ...vision, images_sig: imageOrderSig(state.images) });
       }
     } catch (e) {
       setError((e as Error).message || '이미지 분석에 실패했습니다.');
@@ -532,12 +543,44 @@ const TravelInputPanel: React.FC<Props> = ({
         <p className={stepTitle}><span className={stepBadge}>1</span>숙소 사진 준비 (최대 10장)</p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="space-y-2 rounded-xl border border-gray-100 p-3">
-            <p className="text-[11px] font-bold text-gray-500">직접 올리기</p>
+            <p className="text-[11px] font-bold text-gray-500 flex items-center gap-2">
+              <span>
+                담은 사진 {state.images.length}장
+                <span className="ml-1 font-normal text-gray-400">· 직접 올리기 + URL 가져오기 공용</span>
+              </span>
+              {(() => {
+                const selCount = state.images.filter((x) => x.analyze).length;
+                const allOn = state.images.length > 0 && selCount === state.images.length;
+                return (
+                  <button
+                    onClick={() => {
+                      // 전체선택: ✓ 없는 사진까지 분석에 포함. 전부 선택돼 있으면 전체해제.
+                      set('images', state.images.map((x) => ({ ...x, analyze: !allOn })));
+                    }}
+                    disabled={state.images.length === 0}
+                    title={allOn ? '모든 사진을 분석에서 제외' : '모든 사진을 분석에 포함'}
+                    className={`ml-auto px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors shrink-0 ${
+                      allOn
+                        ? 'bg-teal-600 border-teal-600 text-white hover:bg-teal-700'
+                        : 'bg-white border-teal-300 text-teal-700 hover:bg-teal-50'
+                    } disabled:opacity-40 disabled:cursor-not-allowed`}
+                  >
+                    {allOn ? '전체해제' : '전체선택'}
+                    <span className="ml-1 font-normal opacity-80">{selCount}/{state.images.length}</span>
+                  </button>
+                );
+              })()}
+            </p>
             <div className="flex flex-wrap gap-2">
               {state.images.map((img, i) => (
                 <div key={i} className="relative w-20 h-28 rounded-xl overflow-hidden border border-gray-200 group">
                   <img src={img.preview} alt={`숙소 ${i + 1}`} className="w-full h-full object-cover" />
                   <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-bold">{i + 1}</span>
+                  {img.source && (
+                    <span className={`absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9px] font-bold ${img.source === 'url' ? 'bg-sky-600/85 text-white' : 'bg-zinc-800/80 text-white'}`}>
+                      {img.source === 'url' ? 'URL' : '올림'}
+                    </span>
+                  )}
                   {/* 분석 포함 토글 — ✓만 AI 분석에 보낸다. 영상에는 전부 사용. */}
                   <button
                     onClick={() => {
@@ -556,6 +599,35 @@ const TravelInputPanel: React.FC<Props> = ({
                   >
                     <X size={12} />
                   </button>
+                  {/* 순서 이동 — 사진 배치 순서 = 대본 장면·영상 컷 순서 */}
+                  {i > 0 && (
+                    <button
+                      onClick={() => {
+                        const next = [...state.images];
+                        [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                        set('images', next);
+                      }}
+                      title="앞으로 이동 (대본·컷 순서가 앞당겨진다)"
+                      aria-label="앞으로 이동"
+                      className="absolute left-0.5 top-1/2 -translate-y-1/2 w-5 h-7 rounded-md bg-black/55 text-white hidden group-hover:flex items-center justify-center"
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                  )}
+                  {i < state.images.length - 1 && (
+                    <button
+                      onClick={() => {
+                        const next = [...state.images];
+                        [next[i], next[i + 1]] = [next[i + 1], next[i]];
+                        set('images', next);
+                      }}
+                      title="뒤로 이동 (대본·컷 순서가 밀린다)"
+                      aria-label="뒤로 이동"
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 w-5 h-7 rounded-md bg-black/55 text-white hidden group-hover:flex items-center justify-center"
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
                 </div>
               ))}
               {state.images.length < 10 && (
@@ -576,7 +648,23 @@ const TravelInputPanel: React.FC<Props> = ({
               className="hidden"
               onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }}
             />
+            <p className="text-[10px] text-gray-400">
+              사진 나열 순서 = 대본 장면·영상 컷 순서. 카드에 마우스를 올리고 ←/→로 순서를 바꿀 수 있습니다.
+            </p>
             <p className="text-[10px] text-gray-400">✓ 표시된 사진만 AI 분석에 보냅니다(나머지는 분석 생략). 영상에는 올린 사진을 빠짐없이 쓰도록 장면을 자동으로 늘립니다.</p>
+            {(() => {
+              const aSig = state.analysis
+                ? (state.analysis as Record<string, unknown>).images_sig
+                : undefined;
+              if (state.analysis && typeof aSig === 'string' && aSig !== imageOrderSig(state.images)) {
+                return (
+                  <p className="text-[10px] font-bold text-amber-700">
+                    ⚠ 사진 순서/선택이 분석 후 바뀌었다. 사진에 맞는 대본을 원하면 다시 분석하는 것을 권장.
+                  </p>
+                );
+              }
+              return null;
+            })()}
           </div>
           <div className="space-y-2 rounded-xl border border-teal-100 bg-teal-50/40 p-3">
             <p className="text-[11px] font-bold text-gray-500">

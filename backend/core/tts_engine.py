@@ -40,7 +40,7 @@ QWEN_STYLE_MAP = {
     'ryan': "자신감 있고 활기찬 성인 남성 목소리로 말해줘. 절대로 여성 목소리를 내지 마.",
     'uncle_fu': "중후하고 차분한 중년 남성 목소리로 말해줘. 절대로 여성 목소리를 내지 마.",
     'aiden': "밝고 친근한 청년 남성 목소리로 말해줘. 절대로 여성 목소리를 내지 마.",
-    'mason': "차분하고 지적인 남성 목소리로 말해줘. 절대로 여성 목소리를 내지 마."
+    'neil': "차분하고 지적인 남성 목소리로 말해줘. 절대로 여성 목소리를 내지 마."
 }
 
 
@@ -320,7 +320,7 @@ async def qwen_tts_worker(text, voice, output_path, config):
         voice = voice.lower()
 
         # 남성 보이스인데 스타일(instruct)이 없는 경우 기본 남성 지침 추가
-        if not instruct and voice in ['ryan', 'uncle_fu', 'aiden', 'mason']:
+        if not instruct and voice in ['ryan', 'uncle_fu', 'aiden', 'neil']:
             instruct = QWEN_STYLE_MAP.get(voice)
 
         # Qwen3-TTS 모델 설정 (기본값: qwen3-tts-flash)
@@ -718,7 +718,7 @@ def _supertonic_voice(voice: str) -> str:
     """앱 음성 이름 → Supertonic 목소리(M1~M5/F1~F5).
 
     네이티브 이름이면 그대로, ko-KR-*Neural 이면 성별로 매핑한다.
-    기본은 F1 (앱 기본 목소리 선히가 여성이라 같은 쪽으로).
+    기본은 F1 (앱 기본 목소리 선희가 여성이라 같은 쪽으로).
     """
     v = (voice or "").strip()
     if v in _SUPERTONIC_VOICES:
@@ -838,6 +838,227 @@ def trim_edge_silence(segment, thresh_db=-50, min_silence_ms=120, cushion_ms=50,
     return trimmed, start, len(segment) - end
 
 
+# ── 자막 청크 분할 + 쉼 반영 타이밍 ──────────────────────────────
+# 프론트 utils/subtitleSplit.ts와 같은 규칙 (목표 12자·상한 12자 엄수).
+# 상한을 엄수하는 이유: 여기서 쉼 반영 타이밍을 재서 emit하는데,
+# 로드가 상한 초과분을 재분할하면(글자수 비례) 쉼 반영이 깨진다.
+# 프론트는 상한 이하 청크를 그대로 두므로 여기서 잰 시간이 살아남는다.
+_CAP_TARGET = 12
+_CAP_PUNCT = ",.!?…~"
+# 절대 청크 첫 어절이 되면 안 되는 말들 (조사·어미·의존 기능어).
+_NO_START = frozenset(
+    "은 는 이 가 을 를 에 의 도 만 요 다 고 야 로 으로 과 와 에서 에게 한테 께 "
+    "부터 까지 조차 마저 밖에 뿐 라도 이나 나 처럼 만큼 보다 하고 "
+    "습니다 입니다 었다 겠다 겠 었 네 데 지 죠 게 껄 려고 며 면서 으니 니까 지만".split())
+# 조각 끝에 단독으로 오면 어색한 의존 어절 (TS DEPENDENT_WORDS와 동일).
+_DEPENDENT = frozenset(
+    "더 덜 안 못 잘 또 막 꼭 참 새 헌 첫 맨 각 매 이 그 저 전 현 본 당 타 "
+    "고급 최고 최신 인기 전체 해당".split())
+
+
+def _cap_is_end(word: str) -> bool:
+    import re as _re
+    return bool(_re.search(r"[,.!?~…]+$", word or ""))
+
+
+def _cap_pack(text: str, max_chars: int) -> list:
+    """어절 탐욕 채우기. 구두점 닫힘 끌어오기·의존어 밀어내기는 상한 안에서만."""
+    words = (text or "").split(" ")
+    chunks: list = []
+    i, n, guard = 0, len(words), 0
+    while i < n and guard < 1000:
+        guard += 1
+        cur = words[i]
+        i += 1
+        if len(cur) > max_chars:  # 한 어절이 상한 초과면 강제 절단
+            while len(cur) > max_chars:
+                chunks.append(cur[:max_chars])
+                cur = cur[max_chars:]
+        while i < n and len(cur + " " + words[i]) <= max_chars:
+            cur = cur + " " + words[i]
+            i += 1
+        if i < n:  # 끌어오기: 다음 어절이 구를 닫으면 상한 안에서 합침
+            toks = cur.split(" ")
+            if toks and not _cap_is_end(toks[-1]) and _cap_is_end(words[i]) \
+                    and len(cur + " " + words[i]) <= max_chars:
+                cur = cur + " " + words[i]
+                i += 1
+        toks = cur.split(" ")  # 밀어내기: 의존 어절 꼬리는 다음 조각으로
+        if i < n and len(toks) > 1 and (toks[-1].endswith(",") or toks[-1] in _DEPENDENT):
+            i -= 1
+            cur = " ".join(toks[:-1])
+        if cur:
+            chunks.append(cur)
+        elif i < n:  # 빈 조각 방지
+            chunks.append(words[i])
+            i += 1
+    return [c for c in chunks if c]
+
+
+def _cap_fix_tail(chunks: list, max_chars: int) -> list:
+    """막조각 5자 미만 병합 + NO_START 시작이면 윗조각 끝어절 내림 (상한 엄수)."""
+    import re as _re
+    chunks = list(chunks)
+    # 병합해도 상한을 넘으면 그대로 둔다 (짧은 꼬리보다 타이밍 보존이 우선)
+    while len(chunks) >= 2 and len(chunks[-1]) < 5 \
+            and len(chunks[-2] + " " + chunks[-1]) <= max_chars:
+        tail = chunks.pop()
+        chunks[-1] = chunks[-1] + " " + tail
+    if len(chunks) >= 2:
+        last = chunks[-1].split(" ")
+        prev = chunks[-2].split(" ")
+        if len(last) > 1 and (len(last[0]) <= 1
+                              or _re.match(r"^[,.!?~…]", last[0])
+                              or last[0] in _NO_START) \
+                and len(prev) > 1 \
+                and len(prev[-1] + " " + chunks[-1]) <= max_chars:
+            moved = prev.pop()
+            chunks[-2] = " ".join(prev)
+            chunks[-1] = moved + " " + chunks[-1]
+            if not chunks[-2]:
+                del chunks[-2]
+    return chunks
+
+
+def _cap_repair(chunks: list, max_chars: int) -> list:
+    """NO_START로 시작하는 청크 수리 (뒤로 붙이기 우선, 상한 엄수)."""
+    chunks = list(chunks)
+    i = 1
+    while i < len(chunks):
+        toks = chunks[i].split(" ")
+        if len(toks) > 1 and toks[0] in _NO_START:
+            if len(chunks[i - 1] + " " + toks[0]) <= max_chars:
+                chunks[i - 1] = chunks[i - 1] + " " + toks[0]
+                chunks[i] = " ".join(toks[1:])
+                if not chunks[i]:
+                    del chunks[i]
+                    i -= 1
+            else:
+                prev = chunks[i - 1].split(" ")
+                if len(prev) > 1:
+                    moved = prev.pop()
+                    if len(moved + " " + chunks[i]) <= max_chars:
+                        chunks[i - 1] = " ".join(prev)
+                        chunks[i] = moved + " " + chunks[i]
+                        if not chunks[i - 1]:
+                            del chunks[i - 1]
+                            i -= 1
+        i += 1
+    return [c for c in chunks if c]
+
+
+def _split_caption_chunks(text: str, max_chars: int = _CAP_TARGET) -> list:
+    """한 씬 문장 → 의미 단위 한 줄 청크 목록 (전부 상한 이하 보장)."""
+    import re as _re
+    chunks: list = []
+    for seg in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        t = _re.sub(r"\s+", " ", seg).strip()
+        if not t:
+            continue
+        if len(t) <= max_chars:
+            chunks.append(t)
+            continue
+        parts = _re.split(r"([,.!?~…]+)", t)
+        clauses = []
+        for k in range(0, len(parts), 2):
+            seg2 = ((parts[k] if k < len(parts) else "")
+                    + (parts[k + 1] if k + 1 < len(parts) else "")).strip()
+            if seg2:
+                clauses.append(seg2)
+        if len(clauses) <= 1:
+            chunks.extend(_cap_repair(_cap_fix_tail(_cap_pack(t, max_chars), max_chars), max_chars))
+            continue
+        cur = ""
+        for c in clauses:
+            if len(c) > max_chars:
+                if cur:
+                    chunks.append(cur)
+                    cur = ""
+                chunks.extend(_cap_repair(
+                    _cap_fix_tail(_cap_pack(c, max_chars), max_chars), max_chars))
+                continue
+            if not cur:
+                cur = c
+            elif len(cur + " " + c) <= max_chars:
+                cur = cur + " " + c
+            else:
+                chunks.append(cur)
+                cur = c
+        if cur:
+            chunks.append(cur)
+        chunks = _cap_repair(_cap_fix_tail(chunks, max_chars), max_chars)
+    return chunks
+
+
+def _internal_pauses(segment) -> list:
+    """세그먼트 내부 쉼(구두점 휴지) 길이 목록 (초, 순서대로). 앞뒤 패딩 제외."""
+    try:
+        from pydub.silence import detect_nonsilent
+        spans = detect_nonsilent(segment, min_silence_len=150, silence_thresh=-45)
+        if len(spans) <= 1:
+            return []
+        gaps = []
+        for a, b in zip(spans, spans[1:]):
+            g = (b[0] - a[1]) / 1000.0
+            if g >= 0.15:
+                gaps.append(round(g, 3))
+        return gaps
+    except Exception:
+        return []
+
+
+def _alloc_chunk_times(chunks: list, total_sec: float, pauses: list) -> list:
+    """청크별 표시 길이 배분. 쉼은 구두점 뒤 경계에 순서대로 붙이고,
+    남은 말하기 시간은 글자수 비례. 합은 total_sec와 정확히 일치."""
+    n = len(chunks)
+    if n <= 1:
+        return [max(0.0, float(total_sec or 0))]
+    alloc = [0.0] * (n - 1)
+    punct = [i for i in range(n - 1)
+             if chunks[i] and chunks[i][-1] in _CAP_PUNCT]
+    for k, g in enumerate(pauses or []):
+        if k < len(punct):
+            alloc[punct[k]] += g
+        elif alloc:
+            alloc[-1] += g
+    psum = sum(alloc)
+    if psum >= total_sec and psum > 0:  # 쉼이 전체를 먹으면 절반으로 축소
+        f = (total_sec * 0.5) / psum
+        alloc = [a * f for a in alloc]
+        psum = sum(alloc)
+    speech = max(0.0, total_sec - psum)
+    tot_c = sum(len(c) for c in chunks) or 1
+    durs = [speech * len(c) / tot_c for c in chunks]
+    for i in range(n - 1):
+        durs[i] += alloc[i]
+    durs = [max(0.3, d) for d in durs]  # 청크 하한 (프론트와 동일)
+    s = sum(durs)
+    if s > 0 and abs(s - total_sec) > 1e-6:
+        f = total_sec / s
+        durs = [d * f for d in durs]
+    return durs
+
+
+def _chunk_srt_entries(text: str, segment, start_td, total_sec: float) -> list:
+    """한 씬 → [(청크, 시작, 끝)]. 쉼 반영, 마지막 끝은 씬 끝 고정."""
+    from datetime import timedelta as _td
+    chunks = _split_caption_chunks(text)
+    if len(chunks) <= 1:
+        return [(text, start_td, start_td + _td(seconds=total_sec))]
+    try:
+        pauses = _internal_pauses(segment)
+    except Exception:
+        pauses = []
+    durs = _alloc_chunk_times(chunks, total_sec, pauses)
+    out, t = [], start_td
+    for i, c in enumerate(chunks):
+        e = t + _td(seconds=durs[i]) if i < len(chunks) - 1 \
+            else start_td + _td(seconds=total_sec)
+        out.append((c, t, e))
+        t = e
+    return out
+
+
 async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=None, engine=None,
                          gap_duration=0.3, rate=None, pitch=None, voice_pitch=None,
                          voice_styles=None, tts_provider=None, tts_tier=None,
@@ -858,6 +1079,12 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
     from pydub import AudioSegment
 
     config = load_config()
+
+    # Edge 제거됨(2026-11-01). 옛 클라이언트·테스트가 engine='edge' 로 보내면
+    # 무료 로컬(Supertonic)로 받는다. 조용히 바꾸는 게 끊기는 것보다 낫다.
+    if engine == "edge":
+        print("DEBUG: engine='edge' 요청 → supertonic 으로 대체 (Edge 제거됨)")
+        engine = "supertonic"
 
     # tts_provider 가 지정되면 라우터가 워커를 직접 고른다.
     router_mode = bool(tts_provider)
@@ -898,6 +1125,7 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
 
     total_lines = len(script_data)
     _saved_total = 0.0
+    srt_no = 0  # 청크 분할로 엔트리가 늘어나므로 별도 순번
     print(f"DEBUG: Starting TTS generation for {total_lines} lines")
     try:
         for idx, line_item in enumerate(script_data):
@@ -927,7 +1155,8 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                     start_time = current_time_offset
                     end_time = current_time_offset + timedelta(seconds=hold_sec)
                     if hold_subtitle:
-                        srt_line = f"{idx+1}\n{delta_to_time_str(start_time)} --> {delta_to_time_str(end_time)}\n{hold_subtitle}\n\n"
+                        srt_no += 1
+                        srt_line = f"{srt_no}\n{delta_to_time_str(start_time)} --> {delta_to_time_str(end_time)}\n{hold_subtitle}\n\n"
                         combined_srt_lines.append(srt_line)
                     if idx < total_lines - 1:
                         combined_audio += silence
@@ -964,8 +1193,9 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
 
             success = False
 
-            # 0. Edge TTS 확인 (무료 - 로컬 처리보다 직접 생성이 품질이 좋음)
-            is_edge = engine == 'edge' or (not engine and not config.get('use_azure_tts') and not config.get('use_openai_tts'))
+            # 0. Edge 제거됨(2026-11-01) — 무료 기본은 Supertonic(로컬)이다.
+            #    베이스 캐시가 있으면 로컬 조절부터 시도한다(0 토큰).
+            is_edge = False
 
             # 1. 완전 일치 캐시 확인 (0 토큰)
             if os.path.exists(cache_path) and os.path.getsize(cache_path) > 0:
@@ -974,7 +1204,6 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                 success = True
 
             # 2. 베이스 캐시가 있으면 로컬 처리 시도 (0 토큰)
-            # 단, Edge TTS는 직접 생성함
             if not success and not is_edge and os.path.exists(base_cache_path) and os.path.getsize(base_cache_path) > 0:
                 print(f"DEBUG: Base audio exists. Adjusting locally (0 Tokens): {base_cache_key}")
                 success = adjust_audio_locally(base_cache_path, temp_segment_path, current_rate, current_pitch)
@@ -1007,38 +1236,22 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                         print(f"DEBUG: tts_router exception idx={idx}: {e}")
                         success = False
 
-                # 3.0b Edge TTS (무료 - 직접 생성하여 최상의 품질 유지)
+                # 3.0b Supertonic 직접 생성 (로컬·무료 기본). Edge 제거됨(2026-11-01).
                 if not success and not router_mode:
                     try:
-                        print(f"DEBUG: Edge TTS Direct Generation via worker - Index: {idx}, Voice: {voice}, Rate: {current_rate}, Pitch: {current_pitch}")
-
-                        # edge_tts_worker를 사용하여 성별 폴백 지원
-                        success = await edge_tts_worker(text_to_speak, voice, temp_segment_path, rate=current_rate, pitch=current_pitch)
+                        print(f"DEBUG: Supertonic Direct Generation - Index: {idx}, Voice: {voice}, Rate: {current_rate}, Pitch: {current_pitch}")
+                        success = await supertonic_tts_worker(
+                            text_to_speak, voice, temp_segment_path, None,
+                            rate=current_rate, pitch=current_pitch)
 
                         if success and os.path.exists(temp_segment_path) and os.path.getsize(temp_segment_path) > 0:
                             # 생성된 파일 캐시 저장
                             shutil.copy(temp_segment_path, cache_path)
                         else:
-                            print(f"DEBUG: Edge TTS via worker failed to create segment file for index {idx}")
+                            print(f"DEBUG: Supertonic via worker failed to create segment file for index {idx}")
                             success = False
                     except Exception as e:
-                        print(f"DEBUG: Edge TTS Exception in create_audio_and_srt for index {idx}: {e}")
-                        success = False
-
-                # 3.0c Supertonic 직접 생성 (로컬·무료). Edge 403 환경의 실질 대체재.
-                if not success and not router_mode and engine == 'supertonic':
-                    try:
-                        print(f"DEBUG: Supertonic Direct - Index: {idx}, Voice: {voice}")
-                        success = await supertonic_tts_worker(
-                            text_to_speak, voice, temp_segment_path, None,
-                            rate=current_rate, pitch=current_pitch)
-                        if success and os.path.exists(temp_segment_path) and os.path.getsize(temp_segment_path) > 0:
-                            shutil.copy(temp_segment_path, cache_path)
-                        else:
-                            print(f"DEBUG: Supertonic failed for index {idx}")
-                            success = False
-                    except Exception as e:
-                        print(f"DEBUG: Supertonic Exception for index {idx}: {e}")
+                        print(f"DEBUG: Supertonic Exception in create_audio_and_srt for index {idx}: {e}")
                         success = False
 
                 # 3.1 유료 엔진용 베이스 버전 생성 (토큰 1회만 소모)
@@ -1072,16 +1285,7 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                         if not base_success and engine == 'typecast':
                             base_success = await typecast_tts_worker(text_to_speak, voice, base_cache_path, config)
 
-                        # 3.1.7 폴백용 Edge TTS Base
-                        if not base_success:
-                            try:
-                                communicate = edge_tts.Communicate(text_to_speak, voice)
-                                await communicate.save(base_cache_path)
-                                base_success = True
-                            except Exception as e:
-                                print(f"DEBUG: Fallback Edge TTS Base failed for index {idx}: {e}")
-
-                        # 3.1.8 Supertonic Base (로컬·무료). 속도 중립(+0%)으로 만들고
+                        # 3.1.7 Supertonic Base (로컬·무료). 속도 중립(+0%)으로 만들고
                         # 아래 3.2에서 로컬 조절한다 (이중 적용 방지).
                         if not base_success:
                             try:
@@ -1152,8 +1356,20 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                 start_time = current_time_offset
                 end_time = current_time_offset + segment_duration
 
-                srt_line = f"{idx+1}\n{delta_to_time_str(start_time)} --> {delta_to_time_str(end_time)}\n{text_to_speak}\n\n"
-                combined_srt_lines.append(srt_line)
+                # 청크 분할 + 쉼 반영 타이밍: 한 씬을 의미 단위 한 줄씩 나눠
+                # 각 청크에 실제 음성 길이를 잰 시간을 준다 (글자수 비례 X).
+                # 청크는 상한(12자) 이하라 프론트가 재분할하지 않으므로
+                # 여기서 잰 타이밍이 미리보기·렌더에 그대로 산다.
+                try:
+                    _entries = _chunk_srt_entries(
+                        text_to_speak, segment, start_time, duration_sec)
+                except Exception as _ce:
+                    print(f"DEBUG: chunk split fallback ({_ce})")
+                    _entries = [(text_to_speak, start_time, end_time)]
+                for _ct, _cs, _ce2 in _entries:
+                    srt_no += 1
+                    combined_srt_lines.append(
+                        f"{srt_no}\n{delta_to_time_str(_cs)} --> {delta_to_time_str(_ce2)}\n{_ct}\n\n")
 
                 # 문장 간 간격 추가 (마지막 문장이 아닐 때만)
                 if idx < total_lines - 1:
@@ -1170,7 +1386,8 @@ async def create_audio_and_srt(script_data, voice_map, output_name, output_dir=N
                 end_time = current_time_offset + timedelta(seconds=gap_duration)
 
                 # 실패한 문장도 SRT에 추가 (타이밍은 gap_duration 만큼만 할당)
-                srt_line = f"{idx+1}\n{delta_to_time_str(start_time)} --> {delta_to_time_str(end_time)}\n[TTS 생성 실패] {text_to_speak}\n\n"
+                srt_no += 1
+                srt_line = f"{srt_no}\n{delta_to_time_str(start_time)} --> {delta_to_time_str(end_time)}\n[TTS 생성 실패] {text_to_speak}\n\n"
                 combined_srt_lines.append(srt_line)
 
                 current_time_offset = end_time

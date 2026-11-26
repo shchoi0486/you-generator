@@ -44,13 +44,13 @@ TRAVEL_TEMPLATES = [
         "hook": "curiosity_mood", "tone": "emotional",
         "structure": "spot_flow", "cta": "comment",
         "body": (
-            "[HOOK] 나만 알고 싶은 {region} {accomm_type} 찾았어요. 진짜예요.\n"
-            "[본문] 들어서자마자 {highlight1}에 말이 안 나왔어요. "
-            "{highlight2} 즐기면서 쉬다 보니 시간 가는 줄 모르겠더라고요. "
-            "{location}이라 가만히 있어도 {mood} 휴식이 돼요.\n"
-            "[추가] 진짜 아쉬울 뻔한 꿀팁 하나 → {highlight3}\n"
-            "[CTA] 어디냐고요? 저장해두고 댓글에 가고 싶은 사람 이름 적어주세요. "
-            "숙소 정보랑 예약 링크 DM으로 보내드릴게요."
+            "[HOOK] 여기 가고 나서 다른 {accomm_type} 다 시시해졌어요. {region} 비밀 명소.\n"
+            "[본문] 문 열자마자 {highlight1} 보고 말이 안 나왔어요. "
+            "{highlight2} 즐기다 보니 해 지는 줄도 몰랐고. "
+            "{location}. 그냥 누워만 있어도 {mood} 휴식이에요. "
+            "꿀팁 하나 — {highlight3} 꼭 가보세요.\n"
+            "[CTA] 어디냐고요? 저장해두시고, 댓글에 \"위치\"만 남겨주세요. "
+            "숙소 정보 + 예약 링크 바로 DM 드릴게요."
         ),
     },
     {
@@ -60,12 +60,12 @@ TRAVEL_TEMPLATES = [
         "hook": "top_pick", "tone": "calm_guide",
         "structure": "feature_list", "cta": "comment",
         "body": (
-            "[HOOK] {region} 숙소 찾느라 밤새지 마세요. 하나로 정리해 드릴게요.\n"
-            "[본문] {facility} 다 갖춘 {accomm_type}입니다. "
-            "1) {highlight1} — 이것만으로도 올 가치 있어요. "
-            "2) {highlight2} "
-            "3) {highlight3} — 다녀온 사람들 만족도가 높은 포인트예요.\n"
-            "[CTA] 위치랑 최저가 링크 받으실 분은 댓글에 정보라고 남겨주세요. "
+            "[HOOK] {region} 숙소 고민하는 사람, 이 영상 하나로 끝내세요.\n"
+            "[본문] {facility} 다 갖췄고요. "
+            "① {highlight1} — 이거 하나만으로도 갈 이유. "
+            "② {highlight2} "
+            "③ {highlight3} — 실제 이용객 만족도 높은 순서로 정리했어요.\n"
+            "[CTA] 위치 + 최저가 링크 필요하면 댓글에 \"정보\"라고만 해주세요. "
             "DM으로 바로 보내드립니다."
         ),
     },
@@ -76,13 +76,13 @@ TRAVEL_TEMPLATES = [
         "hook": "arrival", "tone": "first_person",
         "structure": "time_flow", "cta": "follow",
         "body": (
-            "[HOOK] {region} 와서 제일 잘한 선택, 이 {accomm_type} 잡은 거예요.\n"
-            "[본문] 문 열자마자 {highlight1} 보고 와 했어요. "
-            "낮에는 {highlight2} 하고 밤에는 {highlight3}까지 알차게 즐겼어요. "
-            "{location}이라 오가는 길도 편했고 {target}도 대만족이었어요.\n"
-            "[CTA] 어디냐면요, 댓글에 어디야라고 남겨주세요. "
-            "숙소 링크랑 제가 짠 동선 같이 보내드릴게요. "
-            "다음 여행 기록도 올라오니 팔로우해두세요."
+            "[HOOK] 체크인 하고 나서 후회했어요. 왜 이제야 알았을까요 — {region} {accomm_type}.\n"
+            "[본문] 문 열자마자 {highlight1} 보고 기대 이상. "
+            "낮엔 {highlight2}, 밤엔 {highlight3}까지 알차게. "
+            "{location}. 동선도 편하고 {target}도 대만족이었어요.\n"
+            "[CTA] 어디냐고요 — 댓글에 \"어디\"만 써주세요. "
+            "숙소 링크 + 제가 짠 동선까지 DM 드려요. "
+            "다음 여행 기록도 올리니 팔로우해두세요."
         ),
     },
     {
@@ -92,12 +92,12 @@ TRAVEL_TEMPLATES = [
         "hook": "price_sense", "tone": "honest_compare",
         "structure": "compare_value", "cta": "comment",
         "body": (
-            "[HOOK] 이 가격에 {highlight1}까지 되는 {region} {accomm_type}, 솔직히 반칙이죠?\n"
-            "[본문] {region} 가성비 끝판왕 찾았어요. "
-            "기본 {highlight2}는 다 되고 {highlight3}까지 챙겨줘요. "
-            "{target}끼리 가성비 여행이면 여기 무조건 후보에 넣으세요.\n"
-            "[CTA] 댓글에 가성비라고 남겨주시면 지금 기준 최저가랑 쿠폰 정보 "
-            "DM으로 보내드릴게요."
+            "[HOOK] {region} {accomm_type}인데 {highlight1}까지? 가격 보고 입 다물었어요.\n"
+            "[본문] 후기 꼼꼼히 읽고 고른 곳이에요. "
+            "기본으로 {highlight2} 있고, {highlight3}까지 덤으로. "
+            "{target}끼리 가성비 여행이면, 이 가격 성수기에 못 봐요.\n"
+            "[CTA] 댓글에 \"가격\"만 써주세요. "
+            "지금 기준 최저가 + 쿠폰 바로 DM 드릴게요."
         ),
     },
 ]
@@ -150,7 +150,8 @@ CTA_VARIANTS = [
     ("booking_link", "예약 링크",
      "'예약 링크는 설명란에'로 끝맺는다."),
     ("comment", "댓글 키워드 유도",
-     "짧은 키워드(정보/어디야/가성비)를 댓글로 받는다. 저장 유도와 함께. "
+     "짧은 키워드(가격/위치/정보/어디)를 댓글로 받는다. 훅이 만든 궁금증과 "
+     "같은 단어로 받아라(가격궁금→가격, 위치궁금→위치). 저장 유도와 함께. "
      "실제 답장·DM 링크 발송은 운영자가 한다."),
     ("follow", "팔로우 유도",
      "'다음 기록도 올릴게요' 정도의 담담한 권유."),
@@ -278,6 +279,12 @@ OUTPUT_PROMPT = """
   visual 설명을 먼저 줄여라 (keyword·image_index·filaming_guide만으로 충분하다).
 [script] 각 안의 대본 전체. 장면 수만큼.
 [narration_ko] TTS 내레이션. 구어체 완성 문장 1개. 빈 문자열 금지.
+[조사] 변수({region}·{accomm_type}·{highlight1}·{highlight2}·{highlight3} 등) 뒤에
+  은/는/이/가/을/를을 고정하지 마라. 값의 받침에 맞춰 보정하고, 확신 없으면
+  '보고/있고/까지/도' 같은 조사 없는 연결로 써라. (예: 수영장→은·이·을, 테라스→는·가·를)
+[말투] 선택한 스타일(톤)의 말투를 따르되, 한 문장은 한 호흡으로 짧게.
+  리액션("진짜/대박/헉")은 감성·브이로그·가성비형에만 자연스럽게 섞고
+  정보형(담백 가이드)에서는 자제하라.
 [subtitle_ko] 상단 밴드용 짧은 한 줄 (15자 이내). 명사구 OK (예: 오션뷰 테라스).
   나레이션 문장을 복붙하지 마라. 밴드에 안 들어가면 생략해도 된다(빈 문자열 허용).
 [금지] narration_ko·subtitle_ko에 이모지·특수문자를 넣지 마라.
@@ -395,8 +402,14 @@ def length_block(duration: int, cps: float = 4.5,
     if ic >= 2:
         lines.append(
             f"- 올린 사진 {ic}장을 빠뜨리지 마라. 장면마다 image_index를 "
-            f"0~{ic - 1}에서 서로 다르게 배정하고, 장면이 사진보다 많으면 "
-            f"그때만 순환한다(사진 한 장도 안 쓰이면 안 된다).")
+            f"0~{ic - 1}에서 서로 다르게 배정하라. 장면 수는 사진 수({ic}장)를 "
+            f"넘기지 마라 — 사진 1장당 1장면이 원칙이라 같은 영상이 두 번 "
+            f"나오면 안 된다. 사진 한 장도 안 쓰이면 안 된다.")
+        lines.append(
+            "- HOOK 장면에는 사진 대응표에서 가장 시선을 끄는 사진(풀·바다·야경 등 "
+            "임팩트 큰 장면)을 배정하라. 정적 외관 사진을 훅으로 쓰지 마라. "
+            "단, 사진 순서 자체는 사용자가 정한 컷 순서이므로 장면 배치를 "
+            "바꾸는 것이지 사진 재정렬을 지시하는 게 아니다.")
     if d >= 60:
         # 긴 영상은 매력을 늘리지 말고 깊이를 늘린다 (매력은 사진 3개라 고정).
         lines.append(

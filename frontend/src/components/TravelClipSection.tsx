@@ -29,6 +29,11 @@ interface Props {
   }) => void;
   /** 제작설정 미디어 맞춤 (fit / fill / crop). 무료 클립 렌더에 그대로 전달. */
   mediaFit?: string;
+  /** 1단계 이미지 분석 결과 (shots 가 있으면 프롬프트 재사용 → 비전 호출 0회) */
+  travelAnalysis?: Record<string, unknown> | null;
+  /** 1단계에서 담은 사진들 (분석 여부·서버 경로 대조용) */
+  travelPhotos?: Array<{ serverPath?: string; serverUrl?: string; analyze?: boolean }>;
+  travelHint?: string;
 }
 
 interface VideoProvider {
@@ -58,6 +63,7 @@ const isFilePath = (p: string) =>
 const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
   scenes, activeSceneIndex, extraMedia, setExtraMedia,
   selectedVisuals, setSelectedVisuals, onZoom, onPlanState, mediaFit,
+  travelAnalysis, travelPhotos, travelHint,
 }, ref) => {
   const [hoverClip, setHoverClip] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
@@ -65,6 +71,9 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
   const [aiMode, setAiMode] = React.useState(false);
   const [providers, setProviders] = React.useState<VideoProvider[]>([]);
   const [providerId, setProviderId] = React.useState('');
+  // AI 전체 생성 시 클립 i의 끝 프레임을 사진 i+1로 줘서 이어붙임(연속성).
+  // 지원 모델(providers.yaml last_frame_field)만 동작한다.
+  const [linkFrames, setLinkFrames] = React.useState(false);
   const [motionPrompt, setMotionPrompt] = React.useState(AI_PROMPT_DEFAULT);
   const [error, setError] = React.useState<string | null>(null);
   const [doneNote, setDoneNote] = React.useState<string | null>(null);
@@ -197,7 +206,41 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
     setPlanBusy(true);
     setError(null);
     try {
-      const r = await api.travelMotionPrompts({ image_paths: realPaths, provider_id: providerId }) as {
+      // 분석 때 본 사진 그대로면 shots 재사용 → 비전 호출 0회(토큰 0).
+      // 서버 경로가 같은지로 판별한다(사진 교체·추가 시 자동으로 재분석).
+      // 추가로 shots 내용이 비어있으면(사진 판독 실패) 재사용을 거부해
+      // 비전 재판독으로 낸다 — 빈 shots로 조립하면 프롬프트가 헛사본이 된다.
+      const norm = (p: string) => String(p || '').replace(/\\/g, '/');
+      const analyzedIdx = (travelPhotos || [])
+        .map((x, i) => (x.analyze ? i : -1)).filter((i) => i >= 0);
+      const analyzedPaths = new Set(
+        analyzedIdx.map((i) => norm((travelPhotos || [])[i]?.serverPath || '')).filter(Boolean));
+      const shots = (travelAnalysis as { shots?: unknown } | null | undefined)?.shots;
+      // shots[k](체크 순서) ↔ 업로드 번호 대응. i = analyzedIdx[k].
+      const shotHasContent = (k: number): boolean => {
+        const s = Array.isArray(shots) ? (shots[k] as Record<string, unknown> | null) : null;
+        if (!s || typeof s !== 'object') return false;
+        return ['shot_en', 'scene_ko', 'camera', 'motion_en']
+          .some((key) => String((s as Record<string, unknown>)[key] || '').trim() !== '');
+      };
+      const analyzedPosByUpload = new Map<number, number>();
+      analyzedIdx.forEach((upl, k) => analyzedPosByUpload.set(upl, k));
+      const reuse = !!travelAnalysis && Array.isArray(shots) && shots.length > 0
+        && analyzedPaths.size > 0
+        && orderedIdx.every((ii) => analyzedPaths.has(norm(photoByIdx.get(ii)?.path || '')))
+        && orderedIdx.every((ii) => {
+          const k = analyzedPosByUpload.get(ii);
+          return k !== undefined ? shotHasContent(k) : false;
+        });
+      const r = await api.travelMotionPrompts({
+        image_paths: realPaths,
+        provider_id: providerId,
+        analysis: travelAnalysis || undefined,
+        hint: travelHint || undefined,
+        reuse_analysis: reuse,
+        analyzed_indices: reuse ? analyzedIdx : undefined,
+        image_indices: orderedIdx,
+      }) as {
         prompts?: Array<{ image_index: number; en: string; ko: string;
                           scene_ko?: string; camera?: string }>;
         source?: string;
@@ -224,6 +267,26 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
     }
   };
 
+  // 1단계 분석을 그대로 재사용할 수 있으면(토큰 0) 진입 시 자동으로 만든다.
+  // 사진이 추가·교체돼 비전 과금이 생기는 경우엔 자동 실행하지 않고
+  // 사용자가 버튼을 누를 때까지 기다린다.
+  const autoPlannedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (autoPlannedRef.current || planBusy) return;
+    const shots = (travelAnalysis as { shots?: unknown } | null | undefined)?.shots;
+    if (!Array.isArray(shots) || !shots.length) return;
+    const norm = (p: string) => String(p || '').replace(/\\/g, '/');
+    const analyzedIdx = (travelPhotos || [])
+      .map((x, i) => (x.analyze ? i : -1)).filter((i) => i >= 0);
+    const analyzedPaths = new Set(
+      analyzedIdx.map((i) => norm(travelPhotos?.[i]?.serverPath || '')).filter(Boolean));
+    if (!analyzedPaths.size) return;
+    if (!order.every((ii) => analyzedPaths.has(norm(photoByIdx.get(ii)?.path || '')))) return;
+    autoPlannedRef.current = true;
+    void makePrompts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order, travelAnalysis, travelPhotos, photoByIdx, planBusy]);
+
   // 헤더 버튼 라벨/비활성용 상태를 부모에 알린다(부모가 useCallback으로 안정화).
   React.useEffect(() => {
     onPlanState?.({
@@ -235,7 +298,8 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
 
   const build = async (useAi: boolean, onlyIdx?: number | null, fxArr?: string[]) => {
     if (building) return;
-    const targets = (onlyIdx === undefined || onlyIdx === null) ? order : [onlyIdx];
+    const isAll = onlyIdx === undefined || onlyIdx === null;
+    const targets = isAll ? order : [onlyIdx];
     if (!targets.length) { setError('붙일 사진이 없습니다.'); return; }
     if (fxArr && fxArr.length !== targets.length) { setError('효과 수가 사진 수와 다릅니다.'); return; }
     const durs = targets.map((ii) => durFor(ii));
@@ -260,8 +324,9 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
         if (merged) aiPlan = merged;
       }
       const totalSec = Math.round(durs.reduce((a, b) => a + b, 0));
+      const linkNote = isAll && linkFrames ? ' + 연속성(다음 사진을 끝 프레임으로)' : '';
       if (!window.confirm(
-        `사진 ${targets.length}장을 AI 영상으로 생성합니다 (약 ${totalSec}초 분량). 과금됩니다. 계속할까요?`)) return;
+        `사진 ${targets.length}장을 AI 영상으로 생성합니다 (약 ${totalSec}초 분량${linkNote}). 과금됩니다. 계속할까요?`)) return;
     }
     setBuilding(true);
     setAiMode(useAi);
@@ -281,6 +346,8 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
         provider_id: useAi ? providerId : undefined,
         prompt: useAi ? (motionPrompt.trim() || undefined) : undefined,
         ...(useAi && aiPrompts.some((p) => p) ? { motion_prompts: aiPrompts } : {}),
+        // AI 연속성: 클립 i의 끝 프레임을 사진 i+1로. 지원 모델만(서버가 검증).
+        ...(useAi && isAll && linkFrames ? { link_last_frames: true } : {}),
         // 무료 + 효과 지정이면 그대로, 비우면 서버가 랜덤 배정
         ...(!useAi && fxArr ? { effects: fxArr } : {}),
         // 제작설정 맞춤 그대로 전달 (서버는 무료 클립을 항상 원본 비율로
@@ -392,6 +459,11 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
                 사진 {order.length}장 · 클립 {clipCount}개
                 {collapsed && clipCount === order.length ? ' · 전부 준비됨' : ''}
               </span>
+              {scenes.length > order.length && (
+                <span className="text-[8.5px] text-amber-600 font-bold tracking-tighter" title="장면이 사진보다 많아 같은 사진이 여러 장면에 쓰입니다. 효과는 서로 다르게 배정돼 다른 영상으로 보입니다.">
+                  · 장면 {scenes.length}개에 사진 {order.length}장이라 {scenes.length - order.length}번 반복됩니다
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -500,7 +572,20 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
                   {kbList.map((k) => (
                     <option key={k.id} value={k.id}>{k.label}</option>
                   ))}
-                </select>
+            </select>
+            <label
+              title="클립의 끝 프레임을 다음 사진으로 지정해 장면이 이어지게 만듭니다. 지원 모델(MiniMax H3 등)에서만 동작하며, 전체 생성에 적용됩니다."
+              className="flex items-center gap-1.5 text-[10px] font-bold text-amber-800 cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                checked={linkFrames}
+                onChange={(e) => setLinkFrames(e.target.checked)}
+                className="accent-amber-600"
+              />
+              연속성 (클립 끝 = 다음 사진)
+              <span className="font-normal text-amber-700/70">지원 모델만 · 전체 생성</span>
+            </label>
                 </>
               )}
             </div>
@@ -545,7 +630,7 @@ const TravelClipSection = React.forwardRef<TravelClipSectionHandle, Props>(({
             {planSource && (
               <p className="text-[9px] text-amber-700/80 leading-tight">
                 {planSource === 'vision' ? '사진을 보고 만든 프롬프트 (내용 기반)'
-                  : planSource === 'analysis' ? '1단계 분석값으로 만든 프롬프트'
+                  : planSource === 'analysis' ? '1단계 분석값 재사용 — 추가 이미지 분석 없음(토큰 0)'
                     : '기본 움직임만 배정 (사진 판독 실패)'}
               </p>
             )}

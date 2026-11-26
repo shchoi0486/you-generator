@@ -153,7 +153,15 @@ export interface ProviderRow {
   label: string;
   adapter: string | null;
   unit: string;
+  /** per_video = 길이와 무관한 영상당 과금(Veo 3.1 등) */
+  price_mode?: 'per_sec' | 'per_video' | 'per_duration' | 'per_unit';
   usd: number | null;
+  cost_per_video?: number | null;
+  /** per_duration 모델의 길이(초)별 영상당 단가 */
+  cost_by_duration?: Record<string, number> | null;
+  allowed_seconds?: number[] | null;
+  /** 공식 요금 확인 시점·근거 */
+  price_verified?: string;
   krw: string;
   quality: number | null;
   speed: string | null;
@@ -242,6 +250,8 @@ export interface ProviderCapability {
       needs_key: boolean;
       key_env: string | null;
       cost_per_sec: number | null;
+      cost_per_video?: number | null;
+      price_mode?: 'per_sec' | 'per_video' | 'per_duration';
       res: string | null;
       max_sec: number | null;
     }[];
@@ -296,6 +306,11 @@ export interface ProviderPlanRow {
   modes: string[];
   i2i_verified?: boolean;
   cost_usd: number | null;
+  cost_per_sec?: number | null;
+  cost_per_video?: number | null;
+  cost_by_duration?: Record<string, number> | null;
+  allowed_seconds?: number[] | null;
+  price_mode?: 'per_sec' | 'per_video' | 'per_duration' | 'per_unit';
   unit: string;
   /** null 이면 장당 비용이 아니라 '별도 과금' (토큰 등) */
   cost_krw: number | null;
@@ -665,6 +680,8 @@ export interface RenderRequest {
   audio_edit?: {
     bgm_path?: string;
     bgm_volume: number;
+    bgm_fade_in?: number;
+    bgm_fade_out?: number;
     sfx_list: Array<{ path: string; time: number; volume: number }>;
   };
   edited_srt?: string;
@@ -929,6 +946,8 @@ export const api = {
     fit_mode?: string;
     /** 사진별 cover 크롭 중심 좌우 오프셋 (-0.5~0.5, 0=중앙). 사진 수와 1:1. */
     anchors?: number[];
+    /** AI: 클립 i의 끝 프레임을 사진 i+1로 (지원 모델만). */
+    link_last_frames?: boolean;
   }) => {
     return handleFetch(`${API_BASE_URL}/travel/build-clips`, {
       method: 'POST',
@@ -943,6 +962,9 @@ export const api = {
     analysis?: Record<string, unknown> | null;
     hint?: string;
     provider_id?: string;
+    reuse_analysis?: boolean;
+    analyzed_indices?: number[];
+    image_indices?: number[];
   }) => {
     return handleFetch(`${API_BASE_URL}/travel/motion-prompts`, {
       method: 'POST',
@@ -1113,11 +1135,13 @@ export const api = {
     subtitle_style?: {
       font_size?: number; color?: string; bg_color?: string;
       stroke_color?: string; stroke_width?: number; text_align?: string;
+      animation?: string;
       y_offset?: number; border_radius?: string;
     };
     caption_style?: {
       font_size?: number; color?: string; bg_color?: string;
       stroke_color?: string; stroke_width?: number; text_align?: string;
+      animation?: string;
       y_offset?: number; border_radius?: string;
     };
     media_fit?: 'fit' | 'fill' | 'crop';
@@ -1131,6 +1155,8 @@ export const api = {
     audio_path?: string;
     bgm_path?: string;
     bgm_volume?: number;
+    bgm_fade_in?: number;
+    bgm_fade_out?: number;
   }) => {
     return handleFetch(`${API_BASE_URL}/export/capcut`, {
       method: 'POST',
