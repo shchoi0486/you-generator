@@ -41,15 +41,15 @@ TRAVEL_TEMPLATES = [
         "id": "emotion",
         "name": "감성형",
         "desc": "장면을 이어 붙여 분위기로 끌어당기는 형",
-        "hook": "curiosity_mood", "tone": "emotional",
+        "hook": "scarcity_concept", "tone": "emotional",
         "structure": "spot_flow", "cta": "comment",
         "body": (
-            "[HOOK] {region}에서 {accomm_type} 찾다가, 여기서 검색 끝냈어요.\n"
+            "[HOOK] {region}에 딱 한 채, {highlight1} 되는 {accomm_type}.\n"
             "[본문-1] 문 열자마자 {highlight1}부터 보여요. 그 뒤에 {highlight2}까지 이어지고요.\n"
             "[본문-2] 해 질 때는 {highlight3}. 그때부터 분위기가 달라져요.\n"
             "[본문-3] {location}. 굳이 밖으로 안 나가도 되고, {mood} 공기에 누워 있는 시간이 제일 좋았어요.\n"
-            "[CTA] 어디냐고요? 댓글에 '위치'만 남겨주세요. "
-            "숙소 이름이랑 예약 링크, DM으로 바로 보내드릴게요."
+            "[CTA] 어디냐고요? 숙소 정보가 궁금하면 아무 댓글이나 남겨주세요. "
+            "하트 하나만 남겨도 숙소 이름이랑 예약 링크, DM으로 바로 보내드릴게요."
         ),
     },
     {
@@ -59,11 +59,11 @@ TRAVEL_TEMPLATES = [
         "hook": "top_pick", "tone": "calm_guide",
         "structure": "feature_list", "cta": "comment",
         "body": (
-            "[HOOK] {region} 숙소 고를 때, 시설보다 먼저 봐야 할 게 있어요.\n"
-            "[본문-1] 여긴 {facility}까지 한 동선에서 끝나요. 그래서 하루가 안 꼬여요.\n"
+            "[HOOK] 여긴 {region}인데 {highlight1}이 기본이에요. 흔한 구성이 아니죠.\n"
+            "[본문-1] 시설이 한 동선에서 끝나요. 그래서 하루가 안 꼬여요.\n"
             "[본문-2] 제일 중요한 건 {highlight1}. {highlight2}도 있고, {highlight3}까지 시간 맞춰 즐기면 좋아요.\n"
             "[본문-3] 가격은 날짜마다 달라지니까 총액으로 비교해 보세요. {target} 기준이면 더 정확해요.\n"
-            "[CTA] 위치랑 최저가 링크 필요하면 댓글에 '정보'만 남겨주세요. "
+            "[CTA] 숙소 정보가 궁금하면 아무 댓글이나 남겨주세요. "
             "정리해서 DM으로 보내드릴게요."
         ),
     },
@@ -71,14 +71,14 @@ TRAVEL_TEMPLATES = [
         "id": "vlog",
         "name": "브이로그형",
         "desc": "내돈내산 친구 말투의 하루 기록형",
-        "hook": "arrival", "tone": "first_person",
-        "structure": "time_flow", "cta": "follow",
+        "hook": "reversal_concept", "tone": "first_person",
+        "structure": "time_flow", "cta": "comment",
         "body": (
-            "[HOOK] {region} 도착해서 체크인부터 했어요. 짐도 안 풀고 여기부터 찍었어요.\n"
+            "[HOOK] {region}인 줄 알았는데, 문 열자마자 {highlight1}이 먼저 보였어요.\n"
             "[본문-1] 오후엔 {highlight1}, 해 지기 전엔 {highlight2}. 이 두 장면이 제일 기억에 남아요.\n"
             "[본문-2] 밤에는 {highlight3}까지 하고 나서, 다음 날 일정을 하나 지웠어요.\n"
             "[본문-3] {location}. 밖으로 안 나가도 되고, 같이 온 {target}도 만족했어요.\n"
-            "[CTA] 어디냐고요. 댓글에 '어디'만 남겨주세요. "
+            "[CTA] 어디냐고요. 숙소 정보가 궁금하면 아무 댓글이나 남겨주세요. "
             "숙소 링크랑 제가 짠 하루 동선, DM으로 보내드릴게요. 다음 기록도 올릴게요."
         ),
     },
@@ -86,18 +86,39 @@ TRAVEL_TEMPLATES = [
         "id": "budget",
         "name": "가성비형",
         "desc": "가격부터 따지는 실속 비교형",
-        "hook": "price_sense", "tone": "honest_compare",
+        "hook": "scarcity_concept", "tone": "honest_compare",
         "structure": "compare_value", "cta": "comment",
         "body": (
-            "[HOOK] {region} {accomm_type}, {highlight1}까지 되는데 가격표를 다시 봤어요.\n"
+            "[HOOK] {region}에서 {highlight1}까지 되는데, 방만 주는 곳과 값이 비슷해요.\n"
             "[본문-1] 같은 값에 방만 주는 곳도 많은데, 여긴 {highlight2}도 기본이고 {highlight3}까지 붙어요.\n"
             "[본문-2] 대신 성수기엔 금방 차요. 날짜부터 정하고 총액으로 비교하는 게 정확해요.\n"
             "[본문-3] 시설이 많다고 다 좋은 건 아닌데, 이 구성이면 하루 종일 나갈 일이 없어요.\n"
-            "[CTA] 댓글에 '가격'만 남겨주세요. "
+            "[CTA] 숙소 정보가 궁금하면 아무 댓글이나 남겨주세요. "
             "지금 기준 최저가랑 쿠폰, DM으로 바로 보내드릴게요."
         ),
     },
 ]
+
+
+# ── CTA 기본 문구 (v3) ───────────────────────────────────────
+# "댓글에 '바다' 남겨주세요"처럼 특정 단어를 요구하면 진입장벽이 생긴다.
+# 아무 댓글이나(하트 하나도) 받고 DM을 보내는 쪽이 반응이 많다 (2026-11-30).
+CTA_DEFAULT_LINE = "숙소 정보가 궁금하면 아무 댓글이나 남겨주세요"
+CTA_DEFAULT_SUB = "하트 하나만 남겨도 DM으로 보내드려요"
+
+
+# ── 1컷 훅: 희소성·반전 콘셉트 (v3) ──────────────────
+# "스펙·가격 나열" 대신 '여기밖에 없다 / 생각과 다르다'를 한 줄로 건다.
+# 예: "교토 아니고 한국 / 료칸 감성 한옥호텔", "산속에 딱 한 채 / 수영장 영화관 독채"
+HOOK_CONCEPT_RULES = """[1컷 훅 규칙 — v3]
+- 1컷 자막은 스펙·가격 나열이 아니라 '희소성·반전 콘셉트' 한 줄(길면 두 줄)이다.
+  좋은 예: "교토 아니고 한국 / 료칸 감성 한옥호텔",
+           "산속에 딱 한 채 / 수영장 영화관 독채",
+           "바다인 줄 알았는데 / 산 위 무한풀".
+- 쓰는 형식: 'A 아니고 B' / '~에 딱 하나' / '~인 줄 알았는데 ~' / '여기밖에 없음'.
+- 가격·요일·평수·객실 수 같은 숫자는 1컷에 억지로 넣지 않는다. 궁금증이 먼저,
+  숫자는 본문·캡션에서 말한다.
+- 숙소명·지역명은 여전히 금지 (첫 컷에서 숙소가 특정되면 궁금해하지 않는다)."""
 
 
 # ── 축 1: 훅 (첫 3초) ───────────────────────────────────────
@@ -110,6 +131,11 @@ HOOK_VARIANTS = [    ("curiosity_mood", "분위기 훅",
     ("price_sense", "가성비 훅",
      "가격 감각을 먼저 던져 실속파를 붙잡는다. 금액은 '10만원대'처럼 "
      "가격대만 (요일·정확한 금액 금지)."),
+    ("scarcity_concept", "희소성 콘셉트 훅 (v3 기본)",
+     "'여기밖에 없다'를 한 줄로 건다. 예: '산속에 딱 한 채 / 수영장 영화관 독채'. "
+     "가격·스펙 나열 대신 장소의 유일함이 궁금증을 만든다."),
+    ("reversal_concept", "반전 콘셉트 훅",
+     "'A인 줄 알았는데 B'로 기대를 뒤집는다. 예: '교토 아니고 한국 / 료칸 감성 한옥호텔'."),
     ("contrast_stay", "반전 훅",
      "기대와 다른 한 컷(외관 vs 내부)으로 반전을 준다."),
     ("question_stay", "질문 훅",
@@ -122,7 +148,9 @@ HOOK_VARIANTS = [    ("curiosity_mood", "분위기 훅",
 # 캡션 본문에서만 안내한다. 훅은 '얼마인지 궁금하게' 만드는 게 목적이라
 # 숫자를 다 까면 궁금증이 사라진다.
 PRICE_HOOK_RULES = """[가격 표현 규칙 — 훅·자막·나레이션 공통]
-- 첫 컷 훅과 훅 나레이션에는 대표 가격대만 쓴다: '10만원대', '20만원대', '30만원대'.
+- 1컷 훅에는 가격을 억지로 넣지 않는다. 훅은 '희소성·반전 콘셉트'이고,
+  가격은 본문·캡션에서 말한다 (가격이 없어도 훅은 만들 수 있다).
+- 그래도 훅에 가격을 쓰면 대표 가격대만: '10만원대', '20만원대', '30만원대'.
   예: '바다 앞 리조트인데 10만원대' (O)
 - '평일 16만원', '주말 23만원'처럼 요일이나 정확한 금액을 훅에 까지 마라 (X).
   요일별 금액·최저가·쿠폰은 캡션 본문에서만 안내한다.
@@ -162,6 +190,197 @@ def check_price_hook(text: str) -> list[str]:
     return issues
 
 
+# ── 첫 컷(훅) 사진 선정 — v3 (2026-11-30 성호 님 확정) ────────
+# "처음 1초에 건물 외관 말고 제일 예쁜 뷰로" — 레퍼런스(young_trip12,
+# heo.jinny.gogo)의 첫 프레임은 통창 오션뷰 침실 / 설산 노천 자쿠지였다.
+# 프롬프트로 부탁만 하면 LLM이 '전경' 사진을 훅에 계속 물린다(실측: 르네블루
+# off_01 항공샷이 1컷). 그래서 ① 프롬프트에 코드가 고른 사진 번호를 못 박고,
+# ② travel_lab이 스토리보드 HOOK 사진을 그 번호로 고정하고,
+# ③ stay_reel이 조립 전에 그 컷을 맨 앞으로 옮긴다.
+HOOK_SHOT_RULES = """[첫 컷(훅) 사진 규칙 — v3]
+- 릴스의 첫 1초는 '제일 예쁜 뷰·공간' 컷이다. 통창 오션뷰 침실, 설산/바다가
+  보이는 노천 자쿠지, 인피니티풀, 전면창 욕조처럼 한눈에 꽂히는 실내·뷰 컷을 쓴다.
+- 건물 외관·숙소 전경·항공(드론)샷·정문·주차장·로비·간판은 훅으로 쓰지 마라.
+  외관은 정보가 아니라 배경이라 스크롤을 멈추지 못한다.
+- 훅 대사는 첫 화면에 실제로 보이는 것을 말한다 (외관을 말하면서 뷰를 보여주면 어긋난다)."""
+
+#: 외관·전경·설명용 컷 — 훅 후보에서 제외(감점이 아니라 탈락)
+EXTERIOR_HINTS = (
+    "외관", "전경", "항공", "드론", "조감", "파사드", "facade", "aerial",
+    "건물", "빌딩", "정문", "입구", "주차", "간판", "로비", "외부",
+    "부지", "조감도", "평면도", "지도", "exterior", "building", "lobby",
+)
+#: 최상급 뷰 — 가중치 높음
+VIEW_HINTS = (
+    ("통창", 34), ("전면창", 30), ("오션뷰", 32), ("오션 뷰", 32),
+    ("인피니티", 32), ("자쿠지", 30), ("노천", 28), ("설산", 28),
+    ("설경", 26), ("파노라마", 26), ("프라이빗 풀", 28), ("온천", 22),
+    ("뷰", 18), ("바다", 16), ("전망", 18), ("일몰", 18), ("노을", 18),
+    ("석양", 18), ("수영장", 20), ("ocean", 26), ("sea view", 26),
+    ("infinity", 30), ("jacuzzi", 28), ("onsen", 22),
+)
+#: 공간·집기 — 뷰 다음으로 좋은 훅 재료
+SPACE_HINTS = (
+    ("침실", 16), ("침대", 14), ("욕조", 18), ("베드", 10), ("테라스", 14),
+    ("발코니", 14), ("거실", 10), ("라운지", 8), ("창가", 14),
+    ("풀빌라", 18), ("스파", 12), ("사우나", 10), ("bedroom", 16),
+    ("bathtub", 18), ("terrace", 14), ("balcony", 14), ("pool", 14),
+)
+#: 훅으로 약한 컷 — 정보용(조식·안내문·화장실 등)
+WEAK_HINTS = (
+    ("조식", -14), ("음식", -14), ("식당", -12), ("메뉴", -16),
+    ("화장실", -12), ("샤워", -8), ("복도", -10), ("엘리베이터", -12),
+    ("주차장", -14), ("안내", -16), ("리플렛", -16), ("로고", -16),
+    ("텍스트", -18), ("메뉴판", -18),
+)
+
+
+def shot_text(shot) -> str:
+    """샷 dict → 판독 문장 (한국어 우선, 영어 폴백). 없으면 빈 문자열."""
+    if isinstance(shot, str):
+        return shot.strip()
+    if not isinstance(shot, dict):
+        return ""
+    bits = []
+    for key in ("scene_ko", "shot_ko", "keyword", "description", "shot_en",
+                "label", "title"):
+        v = str(shot.get(key) or "").strip()
+        if v:
+            bits.append(v)
+    return " · ".join(bits)
+
+
+def shot_is_exterior(text: str) -> bool:
+    """외관·전경·항공샷인가 (훅 후보에서 탈락)."""
+    low = str(text or "").lower()
+    return any(t in low for t in EXTERIOR_HINTS)
+
+
+def score_shot(text: str) -> int:
+    """사진 설명 → 훅 적합도. 높을수록 '첫 1초'로 좋다.
+
+    외관·전경은 크게 감점하고(탈락은 shot_is_exterior로 따로 판단),
+    뷰(통창·오션뷰·자쿠지)와 공간(침실·욕조·테라스)을 더한다.
+    """
+    low = str(text or "").lower()
+    if not low.strip():
+        return 0
+    score = -60 if shot_is_exterior(low) else 0
+    for token, weight in VIEW_HINTS + SPACE_HINTS + WEAK_HINTS:
+        if token in low:
+            score += weight
+    return int(score)
+
+
+def pick_hook_photo(shots, analyzed_indices=None, image_count=None) -> dict:
+    """분석 shots → 훅(첫 컷) 사진의 업로드 번호.
+
+    반환: {"index": int|None, "score": int, "text": str, "exterior": bool,
+           "candidates": [{"index", "score", "exterior", "text"}]}
+    index는 **업로드 순서 번호(0부터)**다. shots[k]의 image_index가 있으면
+    그 값을, 없으면 analyzed_indices[k]를 쓴다(부분 분석 대응).
+    외관 컷은 후보에서 빼고, 남는 컷이 없으면 index=None(코드가 못 정함).
+    """
+    empty = {"index": None, "score": 0, "text": "", "exterior": False,
+             "candidates": []}
+    if not isinstance(shots, list) or not shots:
+        return empty
+    try:
+        ic = int(image_count) if image_count is not None else 0
+    except (TypeError, ValueError):
+        ic = 0
+    try:
+        ai = [int(x) for x in (analyzed_indices or [])]
+    except (TypeError, ValueError):
+        ai = []
+    cands = []
+    for k, shot in enumerate(shots):
+        txt = shot_text(shot)
+        if not txt:
+            continue
+        up = None
+        if isinstance(shot, dict):
+            try:
+                up = int(shot.get("image_index"))
+            except (TypeError, ValueError):
+                up = None
+        if up is None:
+            up = ai[k] if k < len(ai) else k
+        if ic and not (0 <= up < ic):
+            continue
+        cands.append({"index": up, "score": score_shot(txt),
+                      "exterior": shot_is_exterior(txt), "text": txt})
+    if not cands:
+        return empty
+    usable = [c for c in cands if not c["exterior"]] or cands
+    best = max(usable, key=lambda c: (c["score"], -c["index"]))
+    return {"index": best["index"], "score": best["score"],
+            "text": best["text"], "exterior": best["exterior"],
+            "candidates": cands}
+
+
+def plan_hook_order(descriptions, min_score: float = 10.0) -> dict:
+    """컷 설명 목록 → '훅이 맨 앞'이 되게 만든 순서.
+
+    cuts는 컷 dict의 사진 설명(shot_ko 등) 목록이다. 설명이 하나도 없으면
+    순서를 건드리지 않는다(모르는 사진을 추측으로 옮기면 사용자가 정한 컷
+    순서를 깨뜨린다). 외관 컷은 훅 후보에서 빠지고, 1번 컷이 이미 충분히
+    좋으면(min_score 이상) 그대로 둔다.
+
+    반환: {"order": [...], "hook": int, "moved": bool, "reason": str,
+           "scores": [...], "exterior": [...]}
+    """
+    descs = [str(d or "") for d in (descriptions or [])]
+    n = len(descs)
+    ident = {"order": list(range(n)), "hook": 0, "moved": False,
+             "reason": "empty", "scores": [], "exterior": []}
+    if n == 0:
+        return ident
+    if not any(d.strip() for d in descs):
+        return {**ident, "reason": "no_description"}
+    scores = [score_shot(d) for d in descs]
+    ext = [shot_is_exterior(d) for d in descs]
+    usable = [i for i in range(n) if not ext[i]] or list(range(n))
+    best = max(usable, key=lambda i: (scores[i], -i))
+    base = {"order": list(range(n)), "hook": 0, "moved": False,
+            "scores": scores, "exterior": ext}
+    if best == 0:
+        return {**base, "reason": "hook_ok"}
+    if scores[best] < min_score:
+        return {**base, "reason": "low_score"}
+    order = [best] + [i for i in range(n) if i != best]
+    return {**base, "order": order, "hook": best, "moved": True,
+            "reason": f"moved:{best + 1}->1 ({scores[best]:+d})"}
+
+
+def hook_photo_block(hook: dict, image_count: int = 0) -> str:
+    """pick_hook_photo 결과 → 프롬프트 블록 (첫 컷 사진 못 박기)."""
+    idx = hook.get("index") if isinstance(hook, dict) else None
+    if idx is None:
+        return ""
+    lines = [
+        "[첫 컷(훅) 사진 — 코드가 고른 것. 이 장면 배정은 반드시 지켜라]",
+        f"- HOOK 장면의 image_index = {idx} (업로드 {int(idx) + 1}번째 사진).",
+    ]
+    txt = str(hook.get("text") or "").strip()
+    if txt:
+        lines.append(f"- 이 사진: {txt}")
+    lines += [
+        "- 이유: 첫 1초에 가장 꽂히는 실내·뷰 컷이다.",
+        "- 건물 외관·전경·항공샷·로비·주차장·간판은 훅으로 쓰지 마라.",
+        "- 훅 대사는 이 장면에 실제로 보이는 것과 맞춰라(1초 안에 눈에 들어오는 것).",
+    ]
+    return "\n".join(lines)
+
+
+# ── 자막 규칙 — v3 (얇은 한 줄) ──────────────────────────────
+SUBTITLE_RULES = """[자막 규칙 — v3]
+- 화면 자막은 컷당 한 줄만. 두 줄·세 줄 설명 금지. 24자 이내.
+- 얇은 흰 글씨 한 줄로, 풍경의 핵심 피사체(창밖 뷰·욕조·침대)를 가리지 않는다.
+- 숫자·시설 나열·요일은 자막에 넣지 말고 내레이션·캡션으로 보낸다.
+- 설명이 필요 없는 컷은 자막을 비워 둔다 (필요한 컷에만 최소 자막).
+- 강조 색(노란색)·외곽선은 쓰지 않는다. 강조는 단어 선택으로 한다."""
+
 # ── 축 2: 톤 ───────────────────────────────────────────────
 TONE_VARIANTS = [
     ("emotional", "감성 톤",
@@ -192,9 +411,10 @@ CTA_VARIANTS = [
      "'저장해두고 나중에 보세요'로 끝맺는다."),
     ("booking_link", "예약 링크",
      "'예약 링크는 설명란에'로 끝맺는다."),
-    ("comment", "댓글 키워드 유도",
-     "짧은 키워드(가격/위치/정보/어디)를 댓글로 받는다. 훅이 만든 궁금증과 "
-     "같은 단어로 받아라(가격궁금→가격, 위치궁금→위치). 저장 유도와 함께. "
+    ("comment", "댓글 유도(키워드 불필요)",
+     "특정 단어를 요구하지 않는다. '숙소 정보가 궁금하면 아무 댓글이나 "
+     "남겨주세요'로 받는다 — 하트·이모지 하나만 남겨도 DM을 보낸다. "
+     "댓글 진입장벽이 낮을수록 반응이 많다(키워드 요구는 이탈을 만든다). "
      "실제 답장·DM 링크 발송은 운영자가 한다."),
     ("follow", "팔로우 유도",
      "'다음 기록도 올릴게요' 정도의 담담한 권유."),
@@ -327,10 +547,13 @@ OUTPUT_PROMPT = """
 [말투] 선택한 스타일(톤)의 말투를 따르되, 한 문장은 한 호흡으로 짧게.
   리액션("진짜/대박/헉")은 감성·브이로그·가성비형에만 자연스럽게 섞고
   정보형(담백 가이드)에서는 자제하라.
-[subtitle_ko] 상단 밴드용 짧은 한 줄 (15자 이내). 명사구 OK (예: 오션뷰 테라스).
-  나레이션 문장을 복붙하지 마라. 밴드에 안 들어가면 생략해도 된다(빈 문자열 허용).
+[subtitle_ko] 화면에 얹는 자막 한 줄. 24자 이내, 두 줄 금지. 명사구나 짧은 구어체.
+  나레이션 문장을 그대로 옮기지 말고 여운만 남긴다 (예: 눈앞이 온통 바다).
+  설명이 필요 없는 컷은 빈 문자열로 둔다 (자막은 필요한 컷에만).
 [금지] narration_ko·subtitle_ko에 이모지·특수문자를 넣지 마라.
-  상단 밴드는 렌더 폰트에 없는 글자가 깨져 보인다.
+  렌더 폰트에 없는 글자는 깨져 보인다. CTA도 '하트 하나'처럼 말로 쓴다.
+[CTA] 특정 키워드를 요구하지 마라. '숙소 정보가 궁금하면 아무 댓글이나
+  남겨주세요'로 받고, 하트 하나만 남겨도 DM을 보낸다는 뜻을 문장으로 쓴다.
 [visual.type] 항상 "upload" — 사용자가 올린 숙소 사진을 쓴다. 스톡을 쓰지 마라.
 [visual.image_index] 이 장면에 쓸 사진 번호 (0부터, 사진 수 안에서 순환).
 [visual.keyword] 장면 키워드 한국어 (예: 오션뷰 테라스 아침).
@@ -392,7 +615,8 @@ def _photo_map_block(analysis: dict, image_count: int,
 
 
 def length_block(duration: int, cps: float = 4.5,
-                 measured: bool = False, image_count: int = 0) -> str:
+                 measured: bool = False, image_count: int = 0,
+                 hook_index: int = -1) -> str:
     """목표 길이에 맞춘 분량 규칙. 숫자는 전부 코드에서 계산한다.
 
     왜 필요한가: 템플릿 본문은 길이에 관계없이 같은 글이다. 그대로 두면
@@ -448,10 +672,14 @@ def length_block(duration: int, cps: float = 4.5,
             f"넘기지 마라 — 사진 1장당 1장면이 원칙이라 같은 영상이 두 번 "
             f"나오면 안 된다. 사진 한 장도 안 쓰이면 안 된다.")
         lines.append(
-            "- HOOK 장면에는 사진 대응표에서 가장 시선을 끄는 사진(풀·바다·야경 등 "
-            "임팩트 큰 장면)을 배정하라. 정적 외관 사진을 훅으로 쓰지 마라. "
+            "- HOOK 장면에는 사진 대응표에서 가장 시선을 끄는 사진(통창 뷰·자쿠지·인피니티풀 등 "
+            "임팩트 큰 실내 장면)을 배정하라. 건물 외관·전경·항공샷을 훅으로 쓰지 마라. "
             "단, 사진 순서 자체는 사용자가 정한 컷 순서이므로 장면 배치를 "
             "바꾸는 것이지 사진 재정렬을 지시하는 게 아니다.")
+        if hook_index is not None and int(hook_index) >= 0:
+            lines.append(
+                f"- 이번 분석에서 코드가 고른 훅 사진은 업로드 {int(hook_index) + 1}번째다. "
+                "HOOK 장면의 image_index는 그 번호로 고정하라.")
     if d >= 60:
         # 긴 영상은 매력을 늘리지 말고 깊이를 늘린다 (매력은 사진 3개라 고정).
         lines.append(
@@ -515,6 +743,13 @@ def compose_travel_prompt(analysis: dict, template_body: str = "",
     _pmap = _photo_map_block(a, image_count, analyzed_indices)
     if _pmap:
         parts += ["", _pmap]
+    # 첫 1초 컷은 코드가 고른다 (외관·전경 금지 → 최상급 뷰·공간)
+    hook = pick_hook_photo(a.get("shots"), analyzed_indices, image_count)
+    hook_block = hook_photo_block(hook, image_count)
+    if hook_block:
+        parts += ["", hook_block]
+    else:
+        parts += ["", HOOK_SHOT_RULES]
 
     parts += [
         "",
@@ -529,7 +764,11 @@ def compose_travel_prompt(analysis: dict, template_body: str = "",
         "",
         style_enforce_block(axes),
         "",
+        HOOK_CONCEPT_RULES,
+        "",
         PRICE_HOOK_RULES,
+        "",
+        SUBTITLE_RULES,
     ]
 
     if reference_block:
@@ -543,7 +782,10 @@ def compose_travel_prompt(analysis: dict, template_body: str = "",
         parts += ["", "[사용자 추가 지시 - 최우선]", extra_instructions]
     if variant_count > 1:
         parts += ["", f"[변형 수] 서로 다른 {variant_count}개를 생성한다."]
-    parts += ["", length_block(duration, cps, cps_measured, image_count)]
+    parts += ["", length_block(duration, cps, cps_measured, image_count,
+                                hook_index=(hook.get("index")
+                                            if hook.get("index") is not None
+                                            else -1))]
     parts += ["", OUTPUT_PROMPT]
     return "\n".join(parts)
 

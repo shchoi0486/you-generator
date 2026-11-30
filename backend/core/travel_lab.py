@@ -848,7 +848,8 @@ def _compact_reference(report: dict) -> str:
     return "\n".join(bits)[:2500]
 
 
-def _travel_variant_payload(variant, idx, duration, image_count, fallback_topic):
+def _travel_variant_payload(variant, idx, duration, image_count, fallback_topic,
+                           hook_index=None):
     """LLM이 준 한 안 → 기존 script/scenes 모양으로 변환.
 
     프론트가 하나를 고르면 이 shape으로 2단계(내용 구성)로 넘어간다.
@@ -908,6 +909,7 @@ def _travel_variant_payload(variant, idx, duration, image_count, fallback_topic)
     # 사진이 3장 미만이면 구조(훅/본문/CTA) 유지를 우선하고 반복을 허용한다.
     _merge_overflow_scenes(scenes, script_list, image_count)
     _cover_all_photos(scenes, image_count)
+    _pin_hook_photo(scenes, hook_index)
     return {
         "label": str(variant.get("label") or f"{idx + 1}안"),
         "title": str(variant.get("title") or ""),
@@ -1004,6 +1006,43 @@ def _cover_all_photos(scenes: list, image_count: int) -> None:
         sc["visual"]["filaming_guide"] = f"{new_ii + 1}번째 사진"
 
 
+def _pin_hook_photo(scenes: list, hook_index=None) -> None:
+    """첫 장면(HOOK)의 사진을 코드가 고른 훅 사진으로 고정한다 (v3).
+
+    왜: 프롬프트로 "외관을 훅에 쓰지 마라"고 부탁해도 LLM이 1번 사진(전경)을
+    계속 물린다. 대사는 그대로 두고 **사진만 바꾸는** 게 핵심이다 — 남는
+    번호는 이전 첫 장면 사진과 맞바꿔 사진 커버리지도 유지한다.
+    """
+    try:
+        hi = int(hook_index)
+    except (TypeError, ValueError):
+        return
+    if hi < 0 or not scenes:
+        return
+    first = scenes[0]
+    vis = first.get("visual")
+    if not isinstance(vis, dict):
+        return
+    try:
+        old = int(vis.get("image_index") or 0)
+    except (TypeError, ValueError):
+        old = 0
+    if old == hi:
+        return
+    vis["image_index"] = hi
+    vis["filaming_guide"] = f"{hi + 1}번째 사진"
+    for sc in scenes[1:]:
+        v = sc.get("visual")
+        if isinstance(v, dict):
+            try:
+                if int(v.get("image_index") or 0) == hi:
+                    v["image_index"] = old
+                    v["filaming_guide"] = f"{old + 1}번째 사진"
+                    break
+            except (TypeError, ValueError):
+                continue
+
+
 def create_travel_variants(analysis: Optional[dict] = None,
                            duration: int = 30,
                            template_id: str = "emotion",
@@ -1076,6 +1115,13 @@ def create_travel_variants(analysis: Optional[dict] = None,
         reference_block=reference_block, variant_count=variant_count,
         cps=cps, cps_measured=cps_measured,
         analyzed_indices=analyzed_indices)
+    # v3: 첫 1초는 최상급 뷰 컷. 코드가 사진을 고르고, LLM이 뭘 내놓든
+    # 스토리보드 HOOK 사진을 그 번호로 고정한다(프롬프트는 보조).
+    hook_photo = tp.pick_hook_photo((analysis or {}).get("shots"),
+                                   analyzed_indices, image_count)
+    _hook_idx = hook_photo.get("index")
+    print(f"[Travel Variants] 훅 사진: {_hook_idx} "
+          f"({(hook_photo.get('text') or '-')[:50]})")
 
     # 60초·8씬 × 3안은 4000토큰에 안 들어간다 (실측: 1안만 옴).
     # 출력 상한을 넉넉히 잡는다. 과금은 쓴 만큼만 나간다.
@@ -1095,7 +1141,8 @@ def create_travel_variants(analysis: Optional[dict] = None,
 
     fallback_topic = str(analysis.get("accomm_type") or
                          analysis.get("one_liner") or "숙소")
-    variants = [_travel_variant_payload(v, i, duration, image_count, fallback_topic)
+    variants = [_travel_variant_payload(v, i, duration, image_count,
+                                        fallback_topic, _hook_idx)
                 for i, v in enumerate(data["variants"][:variant_count])
                 if isinstance(v, dict)]
     if not variants:
@@ -1138,7 +1185,7 @@ def create_travel_variants(analysis: Optional[dict] = None,
             print(f"[Travel Variants] 재생성 응답 ({_t.time() - _t1:.0f}s)")
             data2 = _ensure_dict(raw2, "대본 재생성")
             v2 = [_travel_variant_payload(v, i, duration, image_count,
-                                          fallback_topic)
+                                          fallback_topic, _hook_idx)
                   for i, v in enumerate((data2.get("variants") or [])
                                         [:variant_count])
                   if isinstance(v, dict)]
@@ -1156,6 +1203,7 @@ def create_travel_variants(analysis: Optional[dict] = None,
     return {"variants": variants, "axes": axes,
             "template_id": axes["template"],
             "shortfall": shortfall,
+            "hook_photo": hook_photo,
             "need": {"scenes": need_scenes, "chars": need_chars}}
 
 
