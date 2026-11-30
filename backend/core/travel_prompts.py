@@ -40,84 +40,127 @@ TRAVEL_TEMPLATES = [
     {
         "id": "emotion",
         "name": "감성형",
-        "desc": "공감·분위기로 끌어당기는 릴스 감성형",
+        "desc": "장면을 이어 붙여 분위기로 끌어당기는 형",
         "hook": "curiosity_mood", "tone": "emotional",
         "structure": "spot_flow", "cta": "comment",
         "body": (
-            "[HOOK] 여기 가고 나서 다른 {accomm_type} 다 시시해졌어요. {region} 비밀 명소.\n"
-            "[본문] 문 열자마자 {highlight1} 보고 말이 안 나왔어요. "
-            "{highlight2} 즐기다 보니 해 지는 줄도 몰랐고. "
-            "{location}. 그냥 누워만 있어도 {mood} 휴식이에요. "
-            "꿀팁 하나 — {highlight3} 꼭 가보세요.\n"
-            "[CTA] 어디냐고요? 저장해두시고, 댓글에 \"위치\"만 남겨주세요. "
-            "숙소 정보 + 예약 링크 바로 DM 드릴게요."
+            "[HOOK] {region}에서 {accomm_type} 찾다가, 여기서 검색 끝냈어요.\n"
+            "[본문-1] 문 열자마자 {highlight1}부터 보여요. 그 뒤에 {highlight2}까지 이어지고요.\n"
+            "[본문-2] 해 질 때는 {highlight3}. 그때부터 분위기가 달라져요.\n"
+            "[본문-3] {location}. 굳이 밖으로 안 나가도 되고, {mood} 공기에 누워 있는 시간이 제일 좋았어요.\n"
+            "[CTA] 어디냐고요? 댓글에 '위치'만 남겨주세요. "
+            "숙소 이름이랑 예약 링크, DM으로 바로 보내드릴게요."
         ),
     },
     {
         "id": "info",
         "name": "정보형",
-        "desc": "밤샘 검색 끝내주는 핵심 정리형",
+        "desc": "고민 대신 정리해 주는 담백한 정보형",
         "hook": "top_pick", "tone": "calm_guide",
         "structure": "feature_list", "cta": "comment",
         "body": (
-            "[HOOK] {region} 숙소 고민하는 사람, 이 영상 하나로 끝내세요.\n"
-            "[본문] {facility} 다 갖췄고요. "
-            "① {highlight1} — 이거 하나만으로도 갈 이유. "
-            "② {highlight2} "
-            "③ {highlight3} — 실제 이용객 만족도 높은 순서로 정리했어요.\n"
-            "[CTA] 위치 + 최저가 링크 필요하면 댓글에 \"정보\"라고만 해주세요. "
-            "DM으로 바로 보내드립니다."
+            "[HOOK] {region} 숙소 고를 때, 시설보다 먼저 봐야 할 게 있어요.\n"
+            "[본문-1] 여긴 {facility}까지 한 동선에서 끝나요. 그래서 하루가 안 꼬여요.\n"
+            "[본문-2] 제일 중요한 건 {highlight1}. {highlight2}도 있고, {highlight3}까지 시간 맞춰 즐기면 좋아요.\n"
+            "[본문-3] 가격은 날짜마다 달라지니까 총액으로 비교해 보세요. {target} 기준이면 더 정확해요.\n"
+            "[CTA] 위치랑 최저가 링크 필요하면 댓글에 '정보'만 남겨주세요. "
+            "정리해서 DM으로 보내드릴게요."
         ),
     },
     {
         "id": "vlog",
         "name": "브이로그형",
-        "desc": "내돈내산 친구 말투의 현장 기록형",
+        "desc": "내돈내산 친구 말투의 하루 기록형",
         "hook": "arrival", "tone": "first_person",
         "structure": "time_flow", "cta": "follow",
         "body": (
-            "[HOOK] 체크인 하고 나서 후회했어요. 왜 이제야 알았을까요 — {region} {accomm_type}.\n"
-            "[본문] 문 열자마자 {highlight1} 보고 기대 이상. "
-            "낮엔 {highlight2}, 밤엔 {highlight3}까지 알차게. "
-            "{location}. 동선도 편하고 {target}도 대만족이었어요.\n"
-            "[CTA] 어디냐고요 — 댓글에 \"어디\"만 써주세요. "
-            "숙소 링크 + 제가 짠 동선까지 DM 드려요. "
-            "다음 여행 기록도 올리니 팔로우해두세요."
+            "[HOOK] {region} 도착해서 체크인부터 했어요. 짐도 안 풀고 여기부터 찍었어요.\n"
+            "[본문-1] 오후엔 {highlight1}, 해 지기 전엔 {highlight2}. 이 두 장면이 제일 기억에 남아요.\n"
+            "[본문-2] 밤에는 {highlight3}까지 하고 나서, 다음 날 일정을 하나 지웠어요.\n"
+            "[본문-3] {location}. 밖으로 안 나가도 되고, 같이 온 {target}도 만족했어요.\n"
+            "[CTA] 어디냐고요. 댓글에 '어디'만 남겨주세요. "
+            "숙소 링크랑 제가 짠 하루 동선, DM으로 보내드릴게요. 다음 기록도 올릴게요."
         ),
     },
     {
         "id": "budget",
         "name": "가성비형",
-        "desc": "호기심 자극 + 실속 증명의 끝판왕형",
+        "desc": "가격부터 따지는 실속 비교형",
         "hook": "price_sense", "tone": "honest_compare",
         "structure": "compare_value", "cta": "comment",
         "body": (
-            "[HOOK] {region} {accomm_type}인데 {highlight1}까지? 가격 보고 입 다물었어요.\n"
-            "[본문] 후기 꼼꼼히 읽고 고른 곳이에요. "
-            "기본으로 {highlight2} 있고, {highlight3}까지 덤으로. "
-            "{target}끼리 가성비 여행이면, 이 가격 성수기에 못 봐요.\n"
-            "[CTA] 댓글에 \"가격\"만 써주세요. "
-            "지금 기준 최저가 + 쿠폰 바로 DM 드릴게요."
+            "[HOOK] {region} {accomm_type}, {highlight1}까지 되는데 가격표를 다시 봤어요.\n"
+            "[본문-1] 같은 값에 방만 주는 곳도 많은데, 여긴 {highlight2}도 기본이고 {highlight3}까지 붙어요.\n"
+            "[본문-2] 대신 성수기엔 금방 차요. 날짜부터 정하고 총액으로 비교하는 게 정확해요.\n"
+            "[본문-3] 시설이 많다고 다 좋은 건 아닌데, 이 구성이면 하루 종일 나갈 일이 없어요.\n"
+            "[CTA] 댓글에 '가격'만 남겨주세요. "
+            "지금 기준 최저가랑 쿠폰, DM으로 바로 보내드릴게요."
         ),
     },
 ]
 
 
 # ── 축 1: 훅 (첫 3초) ───────────────────────────────────────
-HOOK_VARIANTS = [
-    ("curiosity_mood", "분위기 훅",
+HOOK_VARIANTS = [    ("curiosity_mood", "분위기 훅",
      "장소의 무드를 한 문장으로 던져 멈추게 한다."),
     ("top_pick", "추천 훅",
      "'{지역} 가면 여기'라는 단정 추천으로 시작한다."),
     ("arrival", "도착 훅",
      "도착 장면부터 시작한다. 설명은 그 다음에 한다."),
     ("price_sense", "가성비 훅",
-     "가격 감각을 먼저 던져 실속파를 붙잡는다."),
+     "가격 감각을 먼저 던져 실속파를 붙잡는다. 금액은 '10만원대'처럼 "
+     "가격대만 (요일·정확한 금액 금지)."),
     ("contrast_stay", "반전 훅",
      "기대와 다른 한 컷(외관 vs 내부)으로 반전을 준다."),
     ("question_stay", "질문 훅",
      "'이런 숙소 본 적 있어요?' 같은 열린 질문으로 연다."),
 ]
+
+# ── 가격 표현 규칙 (2026-11-30 성호 님 피드백) ──────────────
+# "평일 16만원이면 그냥 평일도 빼고 10만원대 이런식으로 해야 더 궁금해하지
+#  않을까?" → 훅·자막·나레이션에서는 대표 가격대만. 요일·정확한 금액은
+# 캡션 본문에서만 안내한다. 훅은 '얼마인지 궁금하게' 만드는 게 목적이라
+# 숫자를 다 까면 궁금증이 사라진다.
+PRICE_HOOK_RULES = """[가격 표현 규칙 — 훅·자막·나레이션 공통]
+- 첫 컷 훅과 훅 나레이션에는 대표 가격대만 쓴다: '10만원대', '20만원대', '30만원대'.
+  예: '바다 앞 리조트인데 10만원대' (O)
+- '평일 16만원', '주말 23만원'처럼 요일이나 정확한 금액을 훅에 까지 마라 (X).
+  요일별 금액·최저가·쿠폰은 캡션 본문에서만 안내한다.
+- 가격은 날짜마다 변하므로 '~대', '~부터'로만 말하고 단정하지 마라.
+- 분석 결과에 가격이 없으면 금액을 지어내지 말고 시설·뷰·위치로 훅을 만들어라."""
+
+_WEEKDAY_WORDS = ("평일", "주말", "주중", "금요일", "토요일", "일요일",
+                  "공휴일", "연휴")
+_EXACT_PRICE_RE = __import__("re").compile(
+    r"\d[\d,]*\s*(?:만\s*원|원)(?!\s*대)")
+
+
+def price_band(amount) -> str:
+    """금액(원) → 훅에 쓸 대표 가격대 라벨. 160,000 → '10만원대'."""
+    try:
+        a = int(float(str(amount).replace(",", "").replace("원", "").strip()))
+    except (TypeError, ValueError):
+        return ""
+    if a < 10000:
+        return ""
+    if a < 1_000_000:
+        lo = (a // 100000) * 10
+        if lo == 0:
+            lo = (a // 10000)
+        return f"{lo}만원대"
+    return f"{(a // 1_000_000) * 100}만원대"
+
+
+def check_price_hook(text: str) -> list[str]:
+    """훅 문구에 요일·정확한 금액이 들어갔는지 점검 (빈 리스트면 통과).
+
+    '10만원대'는 통과, '평일 16만원'·'16만원'은 위반으로 알려 준다.
+    """
+    s = str(text or "")
+    issues = [w for w in _WEEKDAY_WORDS if w in s]
+    issues += [m.group(0) for m in _EXACT_PRICE_RE.finditer(s)]
+    return issues
+
 
 # ── 축 2: 톤 ───────────────────────────────────────────────
 TONE_VARIANTS = [
@@ -243,7 +286,6 @@ def style_enforce_block(axes: dict) -> str:
         f"- 구조 → {_axis_desc(STRUCTURE_VARIANTS, axes['structure'])}\n"
         f"- CTA → {_axis_desc(CTA_VARIANTS, axes['cta'])}\n"
     ).strip()
-
 
 # ── 출력 스키마 (쇼핑과 같은 shape: 프론트 재사용) ────────────
 OUTPUT_PROMPT = """
@@ -486,6 +528,8 @@ def compose_travel_prompt(analysis: dict, template_body: str = "",
         "(장면이 사진보다 많을 때만 순환).".format(image_count - 1),
         "",
         style_enforce_block(axes),
+        "",
+        PRICE_HOOK_RULES,
     ]
 
     if reference_block:
