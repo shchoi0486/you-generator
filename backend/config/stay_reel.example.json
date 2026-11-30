@@ -1,0 +1,108 @@
+{
+  "_note": "숙소 릴스/캐러셀 설정 예시. 이미지·AI 클립은 실제 파일 경로로 바꿔 쓰세요. 가격은 훅에서 '10만원대'처럼 가격대만 (요일·정확한 금액 금지).",
+  "images_root": "./photos",
+  "out_dir": "./out",
+  "name": "stay_reel",
+  "ratio": "9:16",
+  "use_ai": true,
+  "grade_strength": 1.0,
+  "font_title": "",
+  "font_body": "",
+  "bgm": {
+    "path": "./audio/island_tides_pixabay.mp3",
+    "start": 12.0,
+    "volume": 0.24
+  },
+  "cuts": [
+    {
+      "key": "hook",
+      "image": "off_01.jpg",
+      "ai": "ai_clip_01.mp4",
+      "ai_ss": 0.6,
+      "ai_cb": 0.055,
+      "dur": 4.35,
+      "cx": 0.505,
+      "cy": 0.52,
+      "wf": 0.455,
+      "style": "hook",
+      "redact": [[0.2005, 0.5045, 0.283, 0.5165]],
+      "title": ["바다 앞 특1급 리조트", [["10만원대", "accent"]]],
+      "sub": ["모래사장까지 도보 1분"],
+      "spoken": "바다 앞, 특일급 리조트. 십만 원대."
+    },
+    {
+      "key": "bath",
+      "image": "off_05.jpg",
+      "ai": "ai_clip_02.mp4",
+      "ai_ss": 0.35,
+      "dur": 3.3,
+      "cx": 0.55,
+      "cy": 0.52,
+      "wf": 0.46,
+      "title": ["욕조에 물 받으면", [["눈앞이 바다", "accent"]]],
+      "sub": ["창가 욕조 있는 객실"],
+      "spoken": "욕조에 물을 받으면, 눈앞이 온통 바다예요."
+    },
+    {
+      "key": "balcony",
+      "image": "off_13.jpg",
+      "dur": 3.3,
+      "cx": 0.46,
+      "cy": 0.5,
+      "wf": 0.46,
+      "effect": "pan_lr",
+      "title": ["발코니 문 열면", [["파도 소리", "accent"]]],
+      "sub": ["테라스 딸린 객실도 있어요"],
+      "spoken": "발코니 문만 열어도, 파도 소리가 들려요."
+    },
+    {
+      "key": "cta",
+      "image": "off_08.jpg",
+      "dur": 4.2,
+      "cx": 0.55,
+      "cy": 0.5,
+      "wf": 0.46,
+      "style": "cta",
+      "effect": "zoom_in",
+      "title": [[["이 뷰에 ", "white"], ["이 가격", "accent"]], "어딘지 궁금하면"],
+      "sub": [[["댓글에 ", "white"], ["'파도'", "accent"], [" 남겨주세요", "white"]]]
+    }
+  ],
+  "slides": [
+    {
+      "image": "off_19.jpg",
+      "cx": 0.42,
+      "cy": 0.5,
+      "eyebrow": "오션뷰 객실",
+      "title": [["침대에 누워서도 |오션뷰|", true]],
+      "sub": "전 객실이 바다 쪽이에요",
+      "strength": 0.9
+    },
+    {
+      "image": "off_05.jpg",
+      "cx": 0.62,
+      "cy": 0.5,
+      "eyebrow": "창가 욕조",
+      "title": [["물 받아 놓고 |바다| 보기", true]],
+      "sub": "창가 욕조 있는 객실도 있어요",
+      "strength": 0.72
+    },
+    {
+      "image": "off_20.jpg",
+      "cx": 0.45,
+      "cy": 0.55,
+      "eyebrow": "조식당",
+      "title": [["여기도 |통창 오션뷰|", true]],
+      "sub": "2층 조식당 · 07:00~10:00",
+      "strength": 0.85
+    }
+  ],
+  "cta": {
+    "brand": "S T A Y   S E R I E S",
+    "lines": ["어디인지", "궁금하면"],
+    "keyword": "'파도'",
+    "sub": "댓글에 남겨주세요",
+    "footnote": "숙소 링크는 DM으로 보내드려요"
+  },
+  "hide": ["숙소명", "지역명", "여기어때"]
+}

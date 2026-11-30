@@ -192,6 +192,22 @@ export_dir = get_export_dir()
 app.mount("/assets", StaticFiles(directory=asset_dir), name="assets")
 app.mount("/exports", StaticFiles(directory=export_dir), name="exports")
 
+
+def _export_url(path: str) -> str:
+    """내보내기 산출물 경로 → /exports 정적 URL (밖이면 원래 경로 그대로)."""
+    if not path:
+        return ""
+    try:
+        root = os.path.abspath(get_export_dir())
+        rel = os.path.relpath(os.path.abspath(str(path)), root)
+        rel = rel.replace(os.sep, "/")
+        if rel.startswith(".."):
+            return str(path)
+        return "/exports/" + rel
+    except Exception:
+        return str(path)
+
+
 # CORS 설정
 app.add_middleware(
     CORSMiddleware,
@@ -352,6 +368,54 @@ class TravelClipsRequest(BaseModel):
     # AI: 클립 i의 끝 프레임을 사진 i+1로 줘서 연속성 있게 잇는다.
     # providers.yaml 에 last_frame_field 가 있는 모델만 지원.
     link_last_frames: bool = False
+
+
+class TravelReelRequest(BaseModel):
+    """숙소 릴스(9:16·4:5) 조립 — stay_reel v2 파이프라인.
+
+    cuts 는 컷 정의 리스트다. 최소한 image(또는 ai)·dur·title 이면 되고,
+    없으면 normalize_cut 이 기본값을 채운다 (cx/cy/wf=크롭, style=hook/body,
+    redact=간판 인페인팅, strength=색보정 세기, effect=Ken Burns 종류).
+    """
+    cuts: List[dict] = []
+    ratio: str = "9:16"
+    images_root: str = ""
+    name: str = "stay_reel"
+    use_ai: bool = True
+    grade_strength: float = 1.0
+    # TTS로 컷 길이를 맞출 때(있으면 cut dur보다 우선)
+    durations: List[float] = []
+    # 이미 만든 내레이션 wav (컷 순서와 1:1, 빈 문자열 허용)
+    narration_wavs: List[str] = []
+    # 새로 합성할 대본 (있으면 edge-tts로 만들고 길이를 다시 잡는다)
+    tts_lines: List[str] = []
+    voice: str = ""
+    bgm_path: str = ""
+    bgm_start: float = 12.0
+    bgm_volume: float = 0.24
+    use_audio: bool = True
+    font_title: str = ""
+    font_body: str = ""
+
+
+class TravelCarouselRequest(BaseModel):
+    """인스타 4:5 캐러셀 세트 — 1번 영상(4:5) + 사진 카드 + CTA 카드."""
+    cuts: List[dict] = []
+    slides: List[dict] = []
+    cta: Optional[dict] = None
+    # 카드 문구에서 숨길 말 (숙소명·지역·'여기어때') — 비노출 점검
+    hide: List[str] = []
+    images_root: str = ""
+    name: str = "carousel"
+    make_video: bool = True
+    use_ai: bool = True
+    grade_strength: float = 1.0
+    bgm_path: str = ""
+    bgm_start: float = 12.0
+    bgm_volume: float = 0.24
+    use_audio: bool = True
+    font_title: str = ""
+    font_body: str = ""
 
 
 class TravelMotionPromptsRequest(BaseModel):
@@ -1321,6 +1385,90 @@ async def travel_build_clips(request: TravelClipsRequest):
         import traceback as _tb
         _tb.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/travel/build-reel")
+async def travel_build_reel(request: TravelReelRequest):
+    """숙소 릴스 조립 (v2: 색보정 + 자막 고정 + AI컷 크롭 + TTS + BGM 덕킹).
+
+    반환 경로는 /exports 정적 URL이다. 오디오 재료가 없으면 무음 영상만
+    나가고 audio_mode='none'이다 (실패로 보지 않는다).
+    """
+    from core.stay_reel import build_reel, build_reel_with_tts, StayRenderError
+    import time as _t
+
+    out_dir = os.path.join(get_export_dir(), f"stay_reel_{int(_t.time())}")
+    common = dict(
+        out_dir=out_dir, ratio=request.ratio or "9:16",
+        images_root=request.images_root or "", name=request.name or "stay_reel",
+        use_ai=request.use_ai, grade_strength=request.grade_strength,
+        bgm_path=request.bgm_path or "", bgm_start=request.bgm_start,
+        bgm_volume=request.bgm_volume, use_audio=request.use_audio,
+        font_title=request.font_title or "", font_body=request.font_body or "",
+    )
+    try:
+        if request.tts_lines:
+            res = await run_in_threadpool(
+                build_reel_with_tts, request.cuts, voice=request.voice or "",
+                **common)
+        else:
+            if request.durations:
+                common["durations"] = request.durations
+            if request.narration_wavs:
+                common["narration_wavs"] = request.narration_wavs
+            res = await run_in_threadpool(build_reel, request.cuts, **common)
+    except StayRenderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Reel Error] {e}")
+        import traceback as _tb
+        _tb.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+    for key in ("video", "silent", "audio"):
+        if res.get(key):
+            res[key] = _export_url(res[key])
+    res["clips"] = [_export_url(p) for p in res.get("clips") or []]
+    return res
+
+
+@app.post("/travel/build-carousel")
+async def travel_build_carousel(request: TravelCarouselRequest):
+    """4:5 캐러셀 세트 — 1번 영상 + 사진 카드 + CTA 카드 (비노출 점검 포함)."""
+    from core.stay_carousel import build_carousel_set
+    from core.stay_reel import StayRenderError
+    import time as _t
+
+    out_dir = os.path.join(get_export_dir(), f"stay_carousel_{int(_t.time())}")
+    reel_kw = dict(use_ai=request.use_ai, grade_strength=request.grade_strength,
+                   bgm_path=request.bgm_path or "",
+                   bgm_start=request.bgm_start, bgm_volume=request.bgm_volume,
+                   use_audio=request.use_audio, font_title=request.font_title,
+                   font_body=request.font_body)
+    try:
+        res = await run_in_threadpool(
+            build_carousel_set, request.cuts, out_dir=out_dir,
+            images_root=request.images_root or "", slides=request.slides,
+            cta=request.cta, hide=request.hide, make_video=request.make_video,
+            name=request.name or "carousel", reel_kw=reel_kw)
+    except StayRenderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[Travel Carousel Error] {e}")
+        import traceback as _tb
+        _tb.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+    res["video"] = _export_url(res["video"]) if res.get("video") else ""
+    res["files"] = [_export_url(p) for p in res.get("files") or []]
+    res["all"] = [_export_url(p) for p in res.get("all") or []]
+    res["clips"] = [_export_url(p) for p in res.get("clips") or []]
+    return res
+
+
+@app.get("/travel/bgm-library")
+async def travel_bgm_library():
+    """상업 이용 허용 밝은 BGM 후보 (라이선스 메모 포함)."""
+    from core.stay_audio import BGM_LIBRARY
+    return {"tracks": list(BGM_LIBRARY)}
 
 
 @app.post("/travel/motion-prompts")
