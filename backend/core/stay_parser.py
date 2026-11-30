@@ -22,7 +22,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import urlparse, urljoin
+from urllib.parse import parse_qs, urlparse, urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -66,6 +66,7 @@ class StayInfo:
     facilities: list[str] = field(default_factory=list)  # 편의시설명
     rating: str = ""          # "9.2점 (11,924개)" 형태. 없으면 빈 문자열
     price: str = ""           # 화면 표시용. 대본에는 안 쓴다 (변동가라 환각 위험)
+    grade: str = ""           # "특1급" 같은 등급 표기 (여기어때). 없으면 빈 문자열
     reviews: list[str] = field(default_factory=list)  # 이용객 리뷰 발췌
     images: list[StayImage] = field(default_factory=list)
 
@@ -81,6 +82,7 @@ class StayInfo:
             "facilities": self.facilities,
             "rating": self.rating,
             "price": self.price,
+            "grade": self.grade,
             "reviews": self.reviews,
             "images": [{"url": i.url, "alt": i.alt} for i in self.images],
         }
@@ -138,8 +140,104 @@ def _get(url: str, timeout: int = 25) -> str:
 
 # ── 여기어때 ──────────────────────────────────────────────────
 def _yeogi_hotel_id(url: str) -> str:
+    """여기어때 숙소 id — 상세 경로형과 공유 URL 둘 다.
+
+    - 상세: https://www.yeogi.com/domestic-accommodations/71893
+    - 공유: https://www.yeogi.com/dynamic/products/share?type=domestic&productId=71893
+      (앱 '공유하기'가 주는 주소. 경로에 id가 없어 예전 정규식이 놓쳤다)
+    """
     m = re.search(r"/domestic-accommodations/(\d+)", url or "")
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    try:
+        q = parse_qs(urlparse(url or "").query)
+    except Exception:
+        return ""
+    for key in ("productId", "productId[]", "accommodationId", "hotelId"):
+        v = (q.get(key) or [""])[0]
+        if str(v).isdigit():
+            return str(v)
+    return ""
+
+
+def _yeogi_share_block(html: str) -> dict:
+    """공유 URL 페이지의 `__NEXT_DATA__` → accommodationInfo 요약.
+
+    공유 페이지에는 <title>·ld+json 이 없어서 이름·시설·평점·가격이 비어 나온다
+    (르네블루 71893 실측: 사진 28장만 나오고 시설 0·평점 0). 사진만으로는
+    대본의 근거가 부족하니, 페이지가 이미 들고 있는 상품 JSON을 읽는다.
+
+    반환: {id, name, region, grade, facilities, rating, price, images[]}.
+    블록이 없거나 JSON이 깨졌으면 빈 dict (파서는 사진 경로로 계속 진행).
+    """
+    m = re.search(
+        r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+        html or "", re.S)
+    if not m:
+        return {}
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return {}
+    page = ((data.get("props") or {}).get("pageProps") or {})
+    blk = page.get("accommodationInfo")
+    if not isinstance(blk, dict) or not blk:
+        return {}
+    meta = blk.get("meta") or {}
+    out: dict = {"id": str(meta.get("id") or ""), "images": [],
+                 "facilities": []}
+    if meta.get("name"):
+        out["name"] = str(meta["name"]).strip()
+    if meta.get("grade"):
+        # "특1급 S1" → "특1급" (등급 코드는 상품 분류용이라 표시에 안 쓴다)
+        out["grade"] = str(meta["grade"]).split()[0][:10]
+    # 지역: breadcrumbAddress.appendix.display = {"siDo":"강원","siGunGu":"고성"}
+    disp = (((blk.get("breadcrumbAddress") or {}).get("appendix") or {})
+            .get("display") or {})
+    region = "·".join(str(disp[k]).strip() for k in ("siDo", "siGunGu")
+                      if disp.get(k))
+    if region:
+        out["region"] = region
+    # 평점: meta.review = {"rate": 9.5, "count": 1248}
+    rv = meta.get("review") or {}
+    if isinstance(rv, dict) and rv.get("rate"):
+        cnt = str(rv.get("count") or "").strip()
+        out["rating"] = f"{rv['rate']}점" + (f" ({cnt}개)" if cnt else "")
+    # 가격: lowestPrice.lowestPrice = 185000 (숙박 1박 최저가)
+    low = (blk.get("lowestPrice") or {}).get("lowestPrice")
+    try:
+        if low:
+            out["price"] = f"{int(low):,}원~"
+    except (TypeError, ValueError):
+        pass
+    # 시설: integratedFacilityInfo 안 카테고리 항목 이름 (조식·주차장·피트니스센터…)
+    ifi = blk.get("integratedFacilityInfo") or {}
+    names: list[str] = []
+    for it in (ifi.get("popularItems") or []):
+        nm = str((it or {}).get("name") or "").strip()
+        if nm and nm not in names:
+            names.append(nm)
+    for cat in (ifi.get("majorCategories") or []):
+        for it in ((cat or {}).get("items") or []):
+            nm = str((it or {}).get("name") or "").strip()
+            if nm and nm not in names:
+                names.append(nm)
+    out["facilities"] = names[:12]
+    # 사진: meta.images / newImages — title이 시설 라벨(객실·레스토랑·라운지…)
+    for key in ("images", "newImages"):
+        for it in (meta.get(key) or []):
+            if isinstance(it, str):
+                url_, title = it.strip(), ""
+            elif isinstance(it, dict):
+                url_ = str(it.get("image") or "").strip()
+                title = str(it.get("title") or "").strip()
+            else:
+                continue
+            if not url_:
+                continue
+            alt = "" if title in ("대표 사진", "전경", "객실") else title
+            out["images"].append({"url": url_, "alt": alt})
+    return out
 
 
 def _yeogi_rooms(html: str) -> list[dict]:
@@ -213,7 +311,31 @@ def _parse_yeogi(html: str, url: str) -> StayInfo:
     if ogd and ogd.get("content"):
         info.description = ogd["content"].strip()[:300]
 
+    # 공유 URL(?productId=)에는 ld+json·<title>이 없어 이름·시설·평점·가격이
+    # 비어 나온다. 페이지의 __NEXT_DATA__ 상품 JSON으로 채운다.
+    # id가 있으면 내 상품 블록인지 확인하고, 다르면 쓰지 않는다 (혼입 방지).
+    hid_early = _yeogi_hotel_id(url)
+    share = _yeogi_share_block(html)
+    if share and (not hid_early or not share.get("id")
+                  or share["id"] == hid_early):
+        if share.get("name"):
+            info.name = share["name"]
+        if share.get("region") and not info.region:
+            info.region = share["region"]
+        info.grade = share.get("grade", "") or info.grade
+        if share.get("rating") and not info.rating:
+            info.rating = share["rating"]
+        if share.get("price") and not info.price:
+            info.price = share["price"]
+        for f in share.get("facilities") or []:
+            if f not in info.facilities:
+                info.facilities.append(f)
+        info.facilities = info.facilities[:12]
+
     images: list[StayImage] = []
+    # 공유 페이지가 들고 있는 상품 사진(대표·전경·객실…)을 앞에 둔다.
+    for it in (share.get("images") or []):
+        images.append(StayImage(url=_abs(url, it["url"]), alt=it.get("alt") or ""))
     # 1순위: ld+json Hotel 블록 (identifier가 URL 호텔 id와 일치하는 것만).
     # HTML 속 수백 URL은 인근 숙소와 섞여 있어 id 매칭 없이 쓰면
     # 남의 호텔 사진이 들어간다 (실측).
@@ -300,8 +422,10 @@ def _parse_yeogi(html: str, url: str) -> StayInfo:
     # 단, 페이지에 다른 숙소 링크가 있으면 인근 숙소와 섞일 수 있어
     # 그때는 쓰지 않는다 (예전 "JSON 수백 URL" 제외 규칙의 조건부 버전).
     try:
-        hm = re.search(r"domestic-accommodations/(\d+)", url)
-        hid = hm.group(1) if hm else ""
+        # 공유 URL(?productId=)도 자기 id로 본다. 예전엔 경로 정규식만 읽어
+        # hid가 ""가 되고, 공유 페이지의 71893 링크가 '남의 숙소'로 잡혀
+        # 공식 갤러리(pairs)를 통째로 건너뛰었다 (실측: 시설 라벨 0개).
+        hid = _yeogi_hotel_id(url)
     except Exception:
         hid = ""
     try:
@@ -321,7 +445,11 @@ def _parse_yeogi(html: str, url: str) -> StayInfo:
                 # 리뷰 사진 (작성자명 타이틀). 공식보다 뒤에 둔다.
                 review_imgs.append(StayImage(url=u, alt="리뷰 사진"))
                 continue
-            alt = "" if title in ("일반", "대표 사진") else title
+            # '전경'·'객실' 같은 분류 라벨은 시설명이 아니라 강조 후보가 아니다
+            # (공유 페이지 실측: highlights가 ['전경','객실']로 채워져 대본
+            #  근거가 비었다). 사진 alt로만 남긴다.
+            alt = "" if title in ("일반", "대표 사진", "전경", "객실",
+                                   "객실 사진", "숙소 전경", "외관") else title
             images.append(StayImage(url=u, alt=alt))
             if alt:
                 alts.append(alt)
