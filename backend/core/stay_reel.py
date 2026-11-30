@@ -1,22 +1,30 @@
-"""숙소 릴스 조립 v2 — 사진·AI클립 7컷 → 9:16(또는 4:5) 인스타 릴스.
+"""숙소 릴스 조립 v3 — 사진·AI클립 → 9:16(1080x1920) 인스타 릴스.
 
-르네블루 v2(`build_reel_v2.py`)의 제작 기준을 그대로 옮긴 모듈이다.
-이 모듈 하나로 v2와 같은 결과물이 나오게 하는 것이 목표다.
+**기본 출력은 9:16 릴스 단독**이다 (2026-11-30 v3 확정). 캐러셀(4:5)은
+`stay_carousel`로 남겨 두지만 기본 권장 경로가 아니다 — 비팔로워 유입·공유는
+릴스 탭에서만 나온다(레퍼런스: young_trip12·heo.jinny.gogo).
 
+v3 제작 기준
+------------
+  · 첫 1초 = 가장 꽂히는 실내/뷰 컷 (외관·전경·항공샷 금지). `auto_hook`이
+    컷 설명(`shot_ko`)으로 훅 사진을 골라 맨 앞으로 옮긴다(travel_prompts.
+    plan_hook_order). 사진 설명이 없으면 순서를 건드리지 않는다.
+  · 자막 = 얇은 흰 한 줄 (`subtitle_style="soft"`). 외곽선 없이 은은한
+    그림자만, 화면 중앙보다 살짝 위(9:16 38%). 여러 줄·노란 강조 없음.
   · 컷별 소스: AI 클립이 있으면 그 컷만 AI(하단 아티팩트 밴드 크롭 +
     LANCZOS 업스케일 + 언샤프), 없으면 Ken Burns(정지컷도 줌 0.20/팬 0.18)
   · 색보정: stay_grade.grade() — 컷마다 strength 로 세기 조절
-  · 자막: 컷별 PNG(스크림 + 굵은 제목 + 서브). 위치 고정
-      - 1컷(훅) 상단 12.5% / 2~7컷 하단 68.2% (9:16 기준, 최종 프레임 y)
-      - 4:5는 1080x1350 기준 상단 10.4% / 하단 61.1%
-    스크림은 캔버스 끝(H+PAD)까지 채운다 — 안 채우면 영상 하단 80px가
-    밝게 남아 자막이 떠 보인다 (v2에서 고친 버그).
   · 전환: xfade 0.22s, 훅만 0.04s 뒤 등장 + 위에서 살짝 내려오는 RISE
   · 오디오: stay_audio — 내레이션 + BGM 덕킹 (없으면 무음)
 
+레거시 스타일(`subtitle_style="v2"`)은 그대로 남겨 둔다 — 스크림 + 굵은
+제목 + 서브, 1컷 상단 15.5% / 나머지 하단 68.2%. 예전 결과물을 다시
+만들 때만 쓴다.
+
 사용(CLI):
-    python -m core.stay_reel --config reel.json [--ratio 4:5] [--no-ai]
+    python -m core.stay_reel --config reel.json [--no-ai]
     python -m core.stay_reel --config reel.json --tts   # 내레이션까지 합성
+    python -m core.stay_reel --config reel.json --subtitle-style v2  # 레거시
 """
 from __future__ import annotations
 
@@ -29,7 +37,7 @@ import tempfile
 from typing import Optional, Sequence
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from . import stay_audio as sa
 from . import stay_grade as sg
@@ -39,12 +47,33 @@ try:  # 같은 패키지에서 실행될 때 (정상 경로)
 except Exception:  # pragma: no cover - 단독 실행 폴백
     ve = None
 
-# ── 레이아웃 상수 (v2 실측값) ────────────────────────────────
+# ── 기본 출력 형식 (v3) ────────────────────────────────────
+#: 기본은 9:16 릴스 단독. 캐러셀은 stay_carousel(선택)이며 기본 권장이 아니다.
+DEFAULT_RATIO = "9:16"
+OUTPUT_FORMAT = "reel"
 RATIOS = {"9:16": (1080, 1920), "4:5": (1080, 1350)}
+
+# ── 자막 스타일 ─────────────────────────────────────────────
+#: "soft"=v3 기본(얇은 흰 한 줄, 그림자만) / "v2"=레거시(스크림+굵은 제목)
+SUBTITLE_STYLES = ("soft", "v2")
+SUBTITLE_STYLE_DEFAULT = "soft"
+#: 상단에 두는 자막은 최소 이 높이(프레임 대비) 아래에서 시작한다.
+#: 인스타 피드에서 윗선에 바짝 붙어 답답해 보이는 것을 막는다(2026-11-30 피드백).
+TOP_SAFE_PCT = 0.15
+
+# soft(v3) 자막: 블록 중심 높이·폰트 크기·최대 폭 (규격 1080 기준)
+SOFT_CAPTION_Y = {"9:16": 0.38, "4:5": 0.34}
+SOFT_FONT_SIZES = {"9:16": (58, 36), "4:5": (52, 32)}   # (본문, 서브)
+SOFT_MAX_W = {"9:16": (880, 820), "4:5": (840, 780)}
+SOFT_SHADOW_ALPHA = 0.62   # 은은한 그림자 (외곽선 대신)
+SOFT_LINE_GAP = 1.26       # 줄 간격 배수
+
+# ── 레거시 v2 레이아웃 상수 ─────────────────────────────────
 #: overlay 캔버스 y (캔버스 높이 = H + PAD_BOTTOM, 붙일 때 -PAD_BOTTOM)
+#: 프레임 y = 이 값 - PAD_BOTTOM. 훅은 15.5%(상단 여백 확보)에서 시작한다.
 SUBTITLE_Y = {
-    "9:16": {"hook": 320, "body": 1390},
-    "4:5": {"hook": 210, "body": 905},
+    "9:16": {"hook": 378, "body": 1390},
+    "4:5": {"hook": 289, "body": 905},
 }
 FONT_SIZES = {"9:16": (92, 84, 42), "4:5": (84, 76, 38)}
 MAX_W = {"9:16": (940, 860), "4:5": (900, 840)}
@@ -62,6 +91,7 @@ _KOREAN_FONT_CANDIDATES = (
     # 사용자가 v2에서 쓴 Pretendard (있으면 최우선)
     "/workspace/work/oblique198-test/fonts/Pretendard-ExtraBold.otf",
     "/workspace/work/oblique198-test/fonts/Pretendard-Bold.otf",
+    "/workspace/work/oblique198-test/fonts/Pretendard-SemiBold.otf",
     # Linux (이 환경)
     "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Bold.otf",
     "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf",
@@ -126,6 +156,37 @@ def resolve_fonts(title_path: str = "", body_path: str = "") -> tuple:
     return title, body
 
 
+#: v3 자막용 얇은 폰트 (SemiBold·Regular 계열을 우선한다 — ExtraBold는 무겁다)
+_SOFT_FONT_CANDIDATES = (
+    os.environ.get("STAY_FONT_SOFT", ""),
+    "/workspace/work/oblique198-test/fonts/Pretendard-SemiBold.otf",
+    "/workspace/work/oblique198-test/fonts/Pretendard-Bold.otf",
+    "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf",
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "C:/Windows/Fonts/malgun.ttf",
+)
+
+
+def resolve_soft_font(fallback: str = "") -> str:
+    """v3(얇은 한 줄) 자막용 폰트 경로.
+
+    SemiBold·Regular 계열을 먼저 찾는다(ExtraBold는 풍경 위에서 너무 무겁다).
+    후보가 하나도 없을 때만 fallback(본문 폰트)을 쓴다.
+    """
+    for c in _SOFT_FONT_CANDIDATES:
+        if not c:
+            continue
+        try:
+            ImageFont.truetype(c, 24)
+            return c
+        except Exception:
+            continue
+    if fallback:
+        return fallback
+    raise StayRenderError("v3 자막 폰트를 찾지 못했습니다 (STAY_FONT_SOFT).")
+
+
 def cut_starts(durations: Sequence[float],
                transition: float = TRANSITION) -> list[float]:
     return sa.cut_starts(durations, transition)
@@ -147,6 +208,7 @@ def normalize_cut(cut: dict, index: int = 0) -> dict:
     c.setdefault("wf", 0.46)          # 원본 폭 대비 크롭 폭
     c.setdefault("effect", "zoom_in")
     c.setdefault("style", "hook" if index == 0 else "body")
+    c["_auto_style"] = "style" not in (cut or {})
     c.setdefault("title", [])
     c.setdefault("sub", [])
     c.setdefault("redact", [])
@@ -155,6 +217,57 @@ def normalize_cut(cut: dict, index: int = 0) -> dict:
     return c
 
 
+def cut_shot_text(cut: dict) -> str:
+    """컷 dict → 사진 설명 (훅 선정용). 없으면 빈 문자열.
+
+    `shot_ko`(분석이 본 사진 내용) > `scene_ko` > `keyword` > `description`.
+    설명이 없으면 훅을 추측해서 옮기지 않는다 — 사용자가 정한 컷 순서가
+    깨지는 것보다 낫다.
+    """
+    for key in ("shot_ko", "scene_ko", "keyword", "description", "shot_en"):
+        v = cut.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def reorder_cuts_hook_first(cuts: Sequence[dict],
+                            durations: Optional[Sequence[float]] = None,
+                            narration_wavs: Optional[Sequence[str]] = None
+                            ) -> dict:
+    """v3: 첫 1초에 가장 꽂히는 실내/뷰 컷을 맨 앞으로 올린다.
+
+    반환: {cuts, durations, narration_wavs, plan}. 컷을 옮기면 길이와
+    내레이션 wav도 같은 순서로 따라가야 한다(안 그러면 목소리가 어긋난다).
+    """
+    cuts = list(cuts or [])
+    plan = {"order": list(range(len(cuts))), "hook": 0, "moved": False,
+            "reason": "empty", "scores": [], "exterior": []}
+    if len(cuts) < 2:
+        return {"cuts": cuts, "durations": durations,
+                "narration_wavs": narration_wavs, "plan": plan}
+    try:
+        from .travel_prompts import plan_hook_order
+    except Exception:                     # 단독 실행 등 — 그대로 둔다
+        return {"cuts": cuts, "durations": durations,
+                "narration_wavs": narration_wavs, "plan": plan}
+    norm = [normalize_cut(c, i) for i, c in enumerate(cuts)]
+    plan = plan_hook_order([cut_shot_text(c) for c in norm])
+    order = plan.get("order") or list(range(len(norm)))
+    if not plan.get("moved"):
+        return {"cuts": cuts, "durations": durations,
+                "narration_wavs": narration_wavs, "plan": plan}
+    new_cuts = [norm[i] for i in order]
+    for j, c in enumerate(new_cuts):
+        if c.get("_auto_style"):
+            c["style"] = "hook" if j == 0 else "body"
+    out_durs = ([float(durations[i]) for i in order]
+                if durations and len(durations) == len(norm) else durations)
+    out_wavs = ([narration_wavs[i] for i in order]
+                if narration_wavs and len(narration_wavs) == len(norm)
+                else narration_wavs)
+    return {"cuts": new_cuts, "durations": out_durs,
+            "narration_wavs": out_wavs, "plan": plan}
 def text_of(cut: dict) -> str:
     """컷 자막 전체를 평문으로 (강조 표시 제거)."""
     out = []
@@ -254,9 +367,185 @@ def layout_scale(size: tuple, ratio: str) -> dict:
             "rise": int(round(RISE * s))}
 
 
+def _is_segment(x) -> bool:
+    """(문구, 색) 한 조각인가 — 색은 'accent' 같은 이름 또는 RGB 튜플."""
+    return (isinstance(x, (list, tuple)) and len(x) >= 2
+            and isinstance(x[0], str)
+            and (isinstance(x[1], str)
+                 or (isinstance(x[1], (list, tuple)) and len(x[1]) == 3)))
+
+
+def line_text(line) -> str:
+    """자막 한 줄 → 평문.
+
+    `"문장"`, `[(문구, 색), …]`, `(문구, 색)` 세 모양을 모두 받는다
+    (컷 정의에서 줄 하나를 튜플로 쓰는 경우가 있다).
+    """
+    if isinstance(line, str):
+        return line
+    if not line:
+        return ""
+    if _is_segment(line):
+        return str(line[0])
+    return "".join(str(s[0]) if _is_segment(s) else str(s) for s in line)
+
+
+def soft_caption(cut: dict) -> tuple[str, str]:
+    """v3 자막 문구 → (본문 한 줄, 서브 한 줄). 서브는 `show_sub`일 때만.
+
+    v3는 "얇은 흰 한 줄"이다. title 여러 줄은 공백으로 이어 한 줄로 만들고,
+    sub는 화면에 올리지 않는다(내레이션·캡션으로 보낸다). 그래도 필요한
+    컷은 `"show_sub": true`로 작은 두 번째 줄을 켤 수 있다.
+    """
+    main = " ".join(t for t in (line_text(x).strip()
+                                for x in (cut.get("title") or [])) if t)
+    subsrc = " ".join(t for t in (line_text(x).strip()
+                                  for x in (cut.get("sub") or [])) if t)
+    if not main:
+        main, subsrc = subsrc, ""
+    sub = subsrc if cut.get("show_sub") else ""
+    return main.strip(), sub.strip()
+
+
+def _fit_size(path: str, text: str, max_w: int, start: int,
+              min_size: int) -> int:
+    """한 줄이 max_w에 들어가는 가장 큰 크기."""
+    size = int(start)
+    while size > min_size:
+        if ImageFont.truetype(path, size).getlength(text) <= max_w:
+            return size
+        size -= 2
+    return size
+
+
+def _wrap_two(text: str, path: str, size: int, max_w: int) -> list[str]:
+    """한 줄에 안 들어가면 단어 경계에서 두 줄로 나눈다(최대 2줄)."""
+    words = text.split()
+    if len(words) < 2:
+        return [text]
+    f = ImageFont.truetype(path, size)
+    best, best_diff = 0, None
+    for k in range(1, len(words)):
+        a, b = " ".join(words[:k]), " ".join(words[k:])
+        wa, wb = f.getlength(a), f.getlength(b)
+        if wa > max_w or wb > max_w:
+            continue
+        diff = abs(wa - wb)
+        if best_diff is None or diff < best_diff:
+            best, best_diff = k, diff
+    if best:
+        return [" ".join(words[:best]), " ".join(words[best:])]
+    return [text]
+
+
+def _soft_lines(text: str, path: str, max_w: int, start: int,
+                min_size: int) -> tuple[int, list[str]]:
+    """(폰트 크기, 줄 목록) — 한 줄 우선, 안 맞으면 두 줄."""
+    size = _fit_size(path, text, max_w, start, min_size)
+    if ImageFont.truetype(path, size).getlength(text) <= max_w:
+        return size, [text]
+    lines = _wrap_two(text, path, size, max_w)
+    if len(lines) > 1:
+        width = max(ImageFont.truetype(path, size).getlength(t) for t in lines)
+        if width > max_w:
+            size = _fit_size(path, max(lines, key=len), max_w, size - 2,
+                             max(min_size - 8, 12))
+    return size, lines
+
+
+def _draw_soft_lines(canvas: Image.Image, lines: Sequence[str], path: str,
+                     size: int, center_y: int, W: int,
+                     *, alpha: float = SOFT_SHADOW_ALPHA) -> Image.Image:
+    """그림자(블러) → 흰 글씨. 외곽선 없이 풍경을 가리지 않는 한 줄."""
+    H = canvas.size[1]
+    font = ImageFont.truetype(path, size)
+    lh = size * SOFT_LINE_GAP
+    top = center_y - (lh * len(lines)) / 2
+    mask = Image.new("L", (W, H), 0)
+    dm = ImageDraw.Draw(mask)
+    y = top
+    for line in lines:
+        w = font.getlength(line)
+        dm.text(((W - w) / 2, y), line, font=font, fill=255)
+        y += lh
+    # 그림자: 글자 모양을 살짝 번지게 + 아래로 5px
+    blur = mask.filter(ImageFilter.GaussianBlur(max(3.0, size * 0.14)))
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    shadow.putalpha(blur.point(lambda v: int(v * alpha)))
+    shadow = shadow.transform(
+        (W, H), Image.AFFINE, (1, 0, 0, 0, 1, -int(round(size * 0.10))))
+    out = Image.alpha_composite(canvas, shadow)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dl = ImageDraw.Draw(layer)
+    y = top
+    for line in lines:
+        w = font.getlength(line)
+        # 1px 반투명 외곽선만 둔다 — 밝은 하늘 위에서도 읽히게(굵은 테두리 아님)
+        dl.text(((W - w) / 2, y), line, font=font, fill=WHITE + (255,),
+                stroke_width=1, stroke_fill=(0, 0, 0, 110))
+        y += lh
+    return Image.alpha_composite(out, layer)
+
+
 def make_overlay(cut: dict, size: tuple, ratio: str, fonts: tuple,
-                 out_path: str) -> str:
-    """컷 자막 PNG (스크림 포함). 위치는 style로 고정된다."""
+                 out_path: str, style: str = "") -> str:
+    """컷 자막 PNG. 기본은 v3(얇은 흰 한 줄), `style="v2"`면 레거시.
+
+    스타일 결정 순서: style 인자 > cut['caption_style'] > 기본값(v3 soft).
+    """
+    st = str(style or cut.get("caption_style") or
+             SUBTITLE_STYLE_DEFAULT).lower()
+    if st not in SUBTITLE_STYLES:
+        st = SUBTITLE_STYLE_DEFAULT
+    if st == "v2":
+        return _make_overlay_v2(cut, size, ratio, fonts, out_path)
+    return _make_overlay_soft(cut, size, ratio, fonts, out_path)
+
+
+def _make_overlay_soft(cut: dict, size: tuple, ratio: str, fonts: tuple,
+                       out_path: str) -> str:
+    """v3: 화면 중앙 살짝 위, 얇은 흰 한 줄 + 은은한 그림자 (스크림 없음)."""
+    W, H = size
+    lay = layout_scale(size, ratio)
+    s = lay["s"]
+    cap_y = float(cut.get("cap_y") or SOFT_CAPTION_Y.get(ratio, 0.38))
+    cap_y = max(TOP_SAFE_PCT, min(0.92, cap_y))     # 상단 15% 여백은 항상 확보
+    center_y = lay["pad"] + int(round(H * cap_y))
+    main, sub = soft_caption(cut)
+    canvas = Image.new("RGBA", (W, H + lay["pad"]), (0, 0, 0, 0))
+    if not main:
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        canvas.save(out_path, "PNG")
+        return out_path
+    path = resolve_soft_font(fonts[1] if len(fonts) > 1 else fonts[0])
+    main_sz, sub_sz = SOFT_FONT_SIZES[ratio]
+    max_main, max_sub = SOFT_MAX_W[ratio]
+    size_main, lines = _soft_lines(main, path, int(round(max_main * s)),
+                                   int(round(main_sz * s)),
+                                   max(14, int(round(30 * s))))
+    if sub:
+        size_sub, sub_lines = _soft_lines(sub, path, int(round(max_sub * s)),
+                                          int(round(sub_sz * s)),
+                                          max(12, int(round(22 * s))))
+        total_h = size_main * SOFT_LINE_GAP * len(lines) + \
+            size_sub * SOFT_LINE_GAP * len(sub_lines)
+        top = center_y - int(round(total_h / 2))
+        canvas = _draw_soft_lines(canvas, lines, path, size_main, top,
+                                  W, alpha=SOFT_SHADOW_ALPHA)
+        canvas = _draw_soft_lines(canvas, sub_lines, path, size_sub,
+                                  top + int(round(size_main * SOFT_LINE_GAP
+                                                  * len(lines))),
+                                  W, alpha=SOFT_SHADOW_ALPHA * 0.75)
+    else:
+        canvas = _draw_soft_lines(canvas, lines, path, size_main, center_y, W)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path, "PNG")
+    return out_path
+
+
+def _make_overlay_v2(cut: dict, size: tuple, ratio: str, fonts: tuple,
+                     out_path: str) -> str:
+    """레거시 v2: 스크림 + 굵은 외곽선 제목 + 서브. 위치는 style로 고정."""
     W, H = size
     lay = layout_scale(size, ratio)
     s = lay["s"]
@@ -264,6 +553,9 @@ def make_overlay(cut: dict, size: tuple, ratio: str, fonts: tuple,
     hook_t, body_t, sub_s = FONT_SIZES[ratio]
     max_hook, max_body = MAX_W[ratio]
     y0 = int(round(SUBTITLE_Y[ratio]["hook" if hook else "body"] * s))
+    # 상단 자막은 최소 15% 아래에서 시작 (피드 상단 답답함 방지)
+    if hook:
+        y0 = max(y0, lay["pad"] + int(round(H * TOP_SAFE_PCT * s)))
     max_w = int(round((max_hook if hook else max_body) * s))
     t_size = fit_font_size(fonts[0], cut.get("title") or [], max_w,
                            int(round((hook_t if hook else body_t) * s)),
@@ -287,6 +579,7 @@ def make_overlay(cut: dict, size: tuple, ratio: str, fonts: tuple,
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     canvas.save(out_path, "PNG")
     return out_path
+
 
 
 def text_bbox(path: str) -> Optional[tuple]:
@@ -402,7 +695,8 @@ def build_clip(cut: dict, size: tuple, ratio: str, fonts: tuple,
                out_path: str, *, images_root: str = "", use_ai: bool = True,
                grade_strength: float = 1.0, fps: int = 30,
                index: int = 0, last: bool = False,
-               work_dir: str = "") -> dict:
+               work_dir: str = "",
+               subtitle_style: str = SUBTITLE_STYLE_DEFAULT) -> dict:
     """컷 하나 → 자막까지 얹은 mp4. 반환 {path, kind, overlay, dur}."""
     work = work_dir or os.path.dirname(os.path.abspath(out_path))
     os.makedirs(work, exist_ok=True)
@@ -425,7 +719,8 @@ def build_clip(cut: dict, size: tuple, ratio: str, fonts: tuple,
                         os.path.join(work, f"kb_{index:02d}.mp4"), fps=fps)
         kind = "kenburns"
     ov = make_overlay(cut, size, ratio, fonts,
-                      os.path.join(work, f"ov_{index:02d}.png"))
+                      os.path.join(work, f"ov_{index:02d}.png"),
+                      style=subtitle_style)
     dur = float(cut["dur"])
     st_in = 0.04 if index == 0 else 0.24
     in_d = 0.16 if index == 0 else 0.20
@@ -519,7 +814,8 @@ def concat_xfade(clips: Sequence[str], durations: Sequence[float],
     return out_path
 
 
-def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
+def build_reel(cuts: Sequence[dict], *, out_dir: str,
+               ratio: str = DEFAULT_RATIO,
                images_root: str = "", name: str = "stay_reel",
                use_ai: bool = True, grade_strength: float = 1.0,
                durations: Optional[Sequence[float]] = None,
@@ -529,14 +825,18 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
                use_audio: bool = True, font_title: str = "",
                font_body: str = "", fps: int = 30,
                transition: float = TRANSITION,
-               size: Optional[Sequence[int]] = None) -> dict:
-    """숙소 릴스 한 편 조립.
+               size: Optional[Sequence[int]] = None,
+               subtitle_style: str = SUBTITLE_STYLE_DEFAULT,
+               auto_hook: bool = True) -> dict:
+    """숙소 릴스 한 편 조립 (기본 9:16 릴스 단독).
 
     cuts: dict 리스트 (normalize_cut 참고). durations를 주면 cut['dur']보다
     우선한다 (TTS 실측 길이로 맞출 때). size를 주면 해상도를 바꾼다
     (테스트·프리뷰용. 기본은 ratio 규격 그대로).
+    subtitle_style: "soft"(v3 기본, 얇은 흰 한 줄) / "v2"(레거시).
+    auto_hook: True면 사진 설명(`shot_ko`)으로 훅 컷을 골라 맨 앞으로 옮긴다.
     반환: {video, silent, audio, audio_mode, clips, total, ratio, size,
-           subtitle_audit, kinds, report}
+           subtitle_audit, kinds, hook_plan, subtitle_style, output_format}
     """
     if ratio not in RATIOS:
         raise StayRenderError(f"ratio는 {list(RATIOS)} 중 하나: {ratio}")
@@ -545,6 +845,17 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
         raise StayRenderError("컷이 없습니다.")
     os.makedirs(out_dir, exist_ok=True)
     fonts = resolve_fonts(font_title, font_body)
+    # ── v3: 첫 1초는 가장 꽂히는 실내/뷰 컷 (외관·전경 금지) ──
+    hook_plan = {"order": list(range(len(cuts))), "hook": 0, "moved": False,
+                 "reason": "auto_hook_off", "scores": [], "exterior": []}
+    if auto_hook:
+        re = reorder_cuts_hook_first(cuts, durations, narration_wavs)
+        cuts, durations, narration_wavs = (re["cuts"], re["durations"],
+                                           re["narration_wavs"])
+        hook_plan = re["plan"]
+        if hook_plan.get("moved"):
+            print(f"  ↪ 훅 컷 교체: {hook_plan['reason']} — "
+                  f"'{cut_shot_text(normalize_cut(cuts[0]))[:40]}'")
     norm = [normalize_cut(c, i) for i, c in enumerate(cuts)]
     if durations:
         if len(durations) != len(norm):
@@ -592,7 +903,7 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
                           images_root=images_root, use_ai=use_ai,
                           grade_strength=grade_strength, fps=fps,
                           index=i, last=(i == len(norm) - 1),
-                          work_dir=work)
+                          work_dir=work, subtitle_style=subtitle_style)
         built.append(info["path"])
         kinds.append(info["kind"])
         overlays.append((i + 1, cut["key"], info["overlay"], cut["style"]))
@@ -625,6 +936,7 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
         "audio_mode": audio_res.get("mode", "none"),
         "clips": built,
         "kinds": kinds,
+        "cut_keys": [c["key"] for c in norm],
         "total": total,
         "ratio": ratio,
         "size": list(size),
@@ -632,6 +944,9 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str, ratio: str = "9:16",
         "subtitle_audit": subtitle_audit(overlays, size,
                                           pad=layout_scale(size, ratio)["pad"]),
         "hook_warnings": hook_warnings,
+        "hook_plan": hook_plan,
+        "subtitle_style": subtitle_style,
+        "output_format": OUTPUT_FORMAT,
     }
 
 
@@ -672,7 +987,7 @@ def load_config(path: str) -> dict:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(description="숙소 릴스 조립 (v2 파이프라인)")
+    ap = argparse.ArgumentParser(description="숙소 릴스 조립 (v3: 9:16 릴스 단독)")
     ap.add_argument("--config", required=True, help="릴스 설정 JSON")
     ap.add_argument("--ratio", choices=list(RATIOS), default="")
     ap.add_argument("--out", default="", help="출력 폴더 (기본: config out_dir)")
@@ -680,17 +995,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-ai", action="store_true", help="AI 클립 무시(Ken Burns)")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--tts", action="store_true", help="내레이션 합성까지")
+    ap.add_argument("--subtitle-style", choices=list(SUBTITLE_STYLES), default="",
+                    help="자막 스타일 (기본 soft=v3 얇은 한 줄, v2=레거시)")
+    ap.add_argument("--no-auto-hook", action="store_true",
+                    help="훅 컷 자동 교체(첫 1초=최상급 뷰) 끄기")
     ap.add_argument("--ai-inputs", action="store_true",
                     help="AI 생성기 입력 프레임만 만들고 종료")
     ap.add_argument("--dry-run", action="store_true", help="구성만 검사")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
-    ratio = args.ratio or cfg.get("ratio") or "9:16"
+    ratio = args.ratio or cfg.get("ratio") or DEFAULT_RATIO
     out_dir = args.out or cfg.get("out_dir") or os.path.dirname(
         os.path.abspath(args.config))
     images_root = cfg.get("images_root") or ""
     cuts = cfg.get("cuts") or []
+    style = (args.subtitle_style or cfg.get("subtitle_style")
+             or SUBTITLE_STYLE_DEFAULT)
+    auto_hook = (not args.no_auto_hook) and bool(cfg.get("auto_hook", True))
+    # 훅 컷 교체는 AI 입력 프레임·드라이런에도 같이 적용한다 (첫 프레임이
+    # AI 클립의 시작 프레임이 되므로 순서가 어긋나면 안 된다).
+    if auto_hook:
+        re = reorder_cuts_hook_first(cuts, cfg.get("durations"),
+                                     cfg.get("narration_wavs"))
+        if re["plan"].get("moved"):
+            print(f"  ↪ 훅 컷 교체: {re['plan']['reason']}")
+            cuts = re["cuts"]
+            if cfg.get("durations"):
+                cfg["durations"] = re["durations"]
+            if cfg.get("narration_wavs"):
+                cfg["narration_wavs"] = re["narration_wavs"]
     if args.dry_run:
         norm = [normalize_cut(c, i) for i, c in enumerate(cuts)]
         for c in norm:
@@ -698,7 +1032,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ai = os.path.basename(_resolve(c.get("ai") or "", images_root))
             print(f"{c['key']:10s} {c['dur']:5.2f}s img={img} ai={ai} "
                   f"title={text_of(c)[:40]}")
-        print("총", round(total_duration([c['dur'] for c in norm]), 2), "s")
+        print("총", round(total_duration([c['dur'] for c in norm]), 2), "s",
+              f"({ratio} 릴스, 자막 {style})")
         return 0
     if args.ai_inputs:
         frames = export_ai_frames(
@@ -719,6 +1054,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         use_audio=not args.no_audio,
         font_title=cfg.get("font_title", ""),
         font_body=cfg.get("font_body", ""),
+        subtitle_style=style,
+        auto_hook=False,          # 위에서 이미 순서를 정했다
     )
     # 미리 만든 내레이션 wav가 있으면 그 길이를 쓴다 (--tts 면 새로 합성)
     if cfg.get("narration_wavs") and not args.tts:
@@ -733,7 +1070,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         res = build_reel(cuts, **common)
     print(json.dumps({k: res[k] for k in
                       ("video", "silent", "audio", "audio_mode", "total",
-                       "ratio", "durations", "subtitle_audit")},
+                       "ratio", "durations", "subtitle_audit",
+                       "hook_plan", "subtitle_style", "output_format")},
                      ensure_ascii=False, indent=2))
     return 0
 

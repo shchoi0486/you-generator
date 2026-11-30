@@ -371,11 +371,13 @@ class TravelClipsRequest(BaseModel):
 
 
 class TravelReelRequest(BaseModel):
-    """숙소 릴스(9:16·4:5) 조립 — stay_reel v2 파이프라인.
+    """숙소 릴스 조립 — stay_reel v3 파이프라인 (기본 9:16 릴스 단독).
 
     cuts 는 컷 정의 리스트다. 최소한 image(또는 ai)·dur·title 이면 되고,
     없으면 normalize_cut 이 기본값을 채운다 (cx/cy/wf=크롭, style=hook/body,
     redact=간판 인페인팅, strength=색보정 세기, effect=Ken Burns 종류).
+    `shot_ko`(사진 설명)를 주면 첫 1초가 가장 꽂히는 실내/뷰 컷이 되게
+    자동으로 맨 앞을 바꿔 준다(auto_hook).
     """
     cuts: List[dict] = []
     ratio: str = "9:16"
@@ -383,6 +385,10 @@ class TravelReelRequest(BaseModel):
     name: str = "stay_reel"
     use_ai: bool = True
     grade_strength: float = 1.0
+    # 자막 스타일: ""(기본 soft=v3 얇은 한 줄) / "v2"(레거시 스크림+굵은 제목)
+    subtitle_style: str = ""
+    # 첫 1초를 최상급 뷰 컷으로 자동 교체 (사진 설명 shot_ko 가 있을 때만 동작)
+    auto_hook: bool = True
     # TTS로 컷 길이를 맞출 때(있으면 cut dur보다 우선)
     durations: List[float] = []
     # 이미 만든 내레이션 wav (컷 순서와 1:1, 빈 문자열 허용)
@@ -1389,7 +1395,7 @@ async def travel_build_clips(request: TravelClipsRequest):
 
 @app.post("/travel/build-reel")
 async def travel_build_reel(request: TravelReelRequest):
-    """숙소 릴스 조립 (v2: 색보정 + 자막 고정 + AI컷 크롭 + TTS + BGM 덕킹).
+    """숙소 릴스 조립 (v3: 9:16 기본 + 첫 컷 최상급 뷰 + 얇은 한 줄 자막).
 
     반환 경로는 /exports 정적 URL이다. 오디오 재료가 없으면 무음 영상만
     나가고 audio_mode='none'이다 (실패로 보지 않는다).
@@ -1405,6 +1411,8 @@ async def travel_build_reel(request: TravelReelRequest):
         bgm_path=request.bgm_path or "", bgm_start=request.bgm_start,
         bgm_volume=request.bgm_volume, use_audio=request.use_audio,
         font_title=request.font_title or "", font_body=request.font_body or "",
+        subtitle_style=request.subtitle_style or "soft",
+        auto_hook=bool(request.auto_hook),
     )
     try:
         if request.tts_lines:

@@ -187,12 +187,19 @@ def photo_slide(img_path: str, out_path: str, *, eyebrow: str = "",
 
 
 def cta_card(out_path: str, *, brand: str = "S T A Y   S E R I E S",
-             lines: Sequence[str] = ("어디인지", "궁금하면"),
-             keyword: str = "'파도'", sub: str = "댓글에 남겨주세요",
-             footnote: str = "숙소 링크는 DM으로 보내드려요",
+             lines: Sequence[str] = ("숙소 정보가", "궁금하면"),
+             keyword: str = "댓글 한 줄",
+             sub: str = "아무 댓글이나 남겨주세요",
+             footnote: str = "하트 하나만 남겨도 DM으로 보내드려요",
              bg_image: str = "", fonts: Optional[tuple] = None,
              size: tuple = DEFAULT_SIZE) -> str:
-    """마지막 댓글 유도 카드 (숙소명·지역 없이 키워드만)."""
+    """마지막 댓글 유도 카드 (숙소명·지역 없이).
+
+    v3 기본값은 **키워드를 요구하지 않는다** — '숙소 정보가 궁금하면 아무
+    댓글이나 남겨주세요'(하트 하나도 OK). '바다'·'파도' 같은 특정 단어를
+    요구하면 진입장벽이 생겨 반응이 줄어든다 (2026-11-30 피드백).
+    `keyword`를 비우면 배지 없이 문구만 그린다.
+    """
     fonts = fonts or resolve_fonts()
     W, H = size
     if bg_image and os.path.exists(bg_image):
@@ -311,7 +318,8 @@ def build_carousel_set(cuts: Sequence[dict], *, out_dir: str,
                             if k in ("use_ai", "grade_strength", "durations",
                                      "narration_wavs", "bgm_path", "bgm_start",
                                      "bgm_volume", "use_audio", "font_title",
-                                     "font_body", "fps", "transition")})
+                                     "font_body", "fps", "transition",
+                                     "subtitle_style", "auto_hook")})
         out["video"] = res["video"]
         out["clips"] = res["clips"]
         out["subtitle_audit"] = res["subtitle_audit"]
