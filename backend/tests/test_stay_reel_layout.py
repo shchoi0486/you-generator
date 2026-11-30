@@ -87,6 +87,24 @@ with tempfile.TemporaryDirectory() as td:
     assert mid.max() == 0, mid.max()
     print("PASS: v3는 스크림 없음 (풍경 그대로)")
 
+    # ②-c 가독성 (2026-11-30 "자막이 너무안보이는데?"): 밝은 배경일 때만 옅은 밴드
+    assert sr.SOFT_STROKE_W == 2 and len(sr.SOFT_SHADOW_LAYERS) >= 3
+    bright = Image.new("RGB", (W, H), (246, 246, 249))
+    dark = Image.new("RGB", (W, H), (24, 26, 30))
+    assert sr.soft_veil_peak(bright) >= sr.SOFT_VEIL_MAX - 1
+    assert sr.soft_veil_peak(dark) == 0.0
+    p_b = sr.make_overlay(HOOK, (W, H), "9:16", fonts, f"{td}/bright.png",
+                          backdrop=bright)
+    p_d = sr.make_overlay(HOOK, (W, H), "9:16", fonts, f"{td}/dark.png",
+                          backdrop=dark)
+    a_b = np.array(Image.open(p_b).convert("RGBA"))[..., 3]
+    a_d = np.array(Image.open(p_d).convert("RGBA"))[..., 3]
+    cy = pad + int(H * float(sr.SOFT_CAPTION_Y["9:16"]))
+    row = cy - int(round(58 * 2.0))          # 글자보다 위 — 밴드만 있는 줄
+    assert a_b[row, 400:700].max() > 5, a_b[row, 400:700].max()
+    assert a_d[row, 400:700].max() == 0, a_d[row, 400:700].max()
+    print("PASS: 밝은 배경만 옅은 밴드 (어두운 컷은 0) + 2px 외곽선")
+
     # 강조 토큰은 v3에서도 흰색 하나로 (노란 강조 없음)
     cap, sub = sr.soft_caption(HOOK)
     assert "accent" not in cap and cap == "바다 앞 특1급 리조트 10만원대", cap

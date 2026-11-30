@@ -9,8 +9,11 @@ v3 제작 기준
   · 첫 1초 = 가장 꽂히는 실내/뷰 컷 (외관·전경·항공샷 금지). `auto_hook`이
     컷 설명(`shot_ko`)으로 훅 사진을 골라 맨 앞으로 옮긴다(travel_prompts.
     plan_hook_order). 사진 설명이 없으면 순서를 건드리지 않는다.
-  · 자막 = 얇은 흰 한 줄 (`subtitle_style="soft"`). 외곽선 없이 은은한
-    그림자만, 화면 중앙보다 살짝 위(9:16 38%). 여러 줄·노란 강조 없음.
+  · 자막 = 얇은 흰 한 줄 (`subtitle_style="soft"`). 화면 중앙보다 살짝 위
+    (9:16 38%). 여러 줄·노란 강조 없음. 밝은 하늘·창틀 위에서도 읽히도록
+    다중 블러 그림자 + 2px 반투명 외곽선을 깔고, 그 컷의 배경이 밝을 때만
+    글자 뒤에 옅은 가로 밴드(상하 Gaussian 페이드)를 덧깐다 — 사각 박스·
+    두꺼운 만화 테두리 아님(2026-11-30 "자막이 너무안보이는데?" 피드백).
   · 컷별 소스: AI 클립이 있으면 그 컷만 AI(하단 아티팩트 밴드 크롭 +
     LANCZOS 업스케일 + 언샤프), 없으면 Ken Burns(정지컷도 줌 0.20/팬 0.18)
   · 색보정: stay_grade.grade() — 컷마다 strength 로 세기 조절
@@ -65,8 +68,34 @@ TOP_SAFE_PCT = 0.15
 SOFT_CAPTION_Y = {"9:16": 0.38, "4:5": 0.34}
 SOFT_FONT_SIZES = {"9:16": (58, 36), "4:5": (52, 32)}   # (본문, 서브)
 SOFT_MAX_W = {"9:16": (880, 820), "4:5": (840, 780)}
-SOFT_SHADOW_ALPHA = 0.62   # 은은한 그림자 (외곽선 대신)
 SOFT_LINE_GAP = 1.26       # 줄 간격 배수
+
+# soft(v3) 자막 가독성 (2026-11-30 피드백: 밝은 하늘·창틀 위에서 글씨가 묻힘)
+# ────────────────────────────────────────────────────────────
+# 세 겹을 겹쳐 쓴다. 두꺼운 만화 테두리·사각 박스는 쓰지 않는다.
+#   ① 자막 뒤 옅은 가로 밴드 — 상하 경계 없는 Gaussian 페이드. 배경이 밝을수록만
+#      진해지고(어두운 컷에서는 0), 풍경을 덮지 않을 만큼만 어둡힌다.
+#   ② 다중 블러 그림자 — 얇고 진한 코어 + 중간 + 넓게 번지는 글로우.
+#   ③ 2px 반투명 어두운 외곽선 — 흰 글씨의 윤곽만 잡아 준다.
+#: (blur 반경 = 폰트 크기 배수, 알파, y 오프셋 = 폰트 크기 배수) — 위에서부터 겹친다
+SOFT_SHADOW_LAYERS = (
+    (0.030, 0.95, 0.015),
+    (0.100, 0.78, 0.025),
+    (0.300, 0.48, 0.040),
+    (0.600, 0.26, 0.050),
+)
+SOFT_STROKE_W = 2               # 반투명 외곽선 두께(px)
+SOFT_STROKE_ALPHA = 153         # 0.60 — 만화 테두리처럼 보이지 않는 선
+
+#: 자막 뒤 밴드: 최대 알파·세로 Gaussian 폭(폰트 크기 배수)
+SOFT_VEIL_MAX = 58
+SOFT_VEIL_SIGMA = 1.15
+SOFT_VEIL_FEATHER = 0.10        # 좌우 끝 페더(프레임 폭 대비)
+#: 배경(자막 상자 뒤) 밝기 p85 → 밴드 세기. 이 값 이하면 0, 이상이면 최대.
+SOFT_VEIL_LUMA_LO = 140
+SOFT_VEIL_LUMA_HI = 235
+#: 배경 프레임을 모를 때(테스트·단독 호출) 가정하는 밝기
+SOFT_VEIL_DEFAULT_LUMA = 205
 
 # ── 레거시 v2 레이아웃 상수 ─────────────────────────────────
 #: overlay 캔버스 y (캔버스 높이 = H + PAD_BOTTOM, 붙일 때 -PAD_BOTTOM)
@@ -453,14 +482,11 @@ def _soft_lines(text: str, path: str, max_w: int, start: int,
     return size, lines
 
 
-def _draw_soft_lines(canvas: Image.Image, lines: Sequence[str], path: str,
-                     size: int, center_y: int, W: int,
-                     *, alpha: float = SOFT_SHADOW_ALPHA) -> Image.Image:
-    """그림자(블러) → 흰 글씨. 외곽선 없이 풍경을 가리지 않는 한 줄."""
-    H = canvas.size[1]
+def _soft_text_mask(lines: Sequence[str], path: str, size: int, top: float,
+                    W: int, H: int) -> Image.Image:
+    """자막 글자 모양만 뽑은 마스크 (그림자·밴드 공용)."""
     font = ImageFont.truetype(path, size)
     lh = size * SOFT_LINE_GAP
-    top = center_y - (lh * len(lines)) / 2
     mask = Image.new("L", (W, H), 0)
     dm = ImageDraw.Draw(mask)
     y = top
@@ -468,30 +494,116 @@ def _draw_soft_lines(canvas: Image.Image, lines: Sequence[str], path: str,
         w = font.getlength(line)
         dm.text(((W - w) / 2, y), line, font=font, fill=255)
         y += lh
-    # 그림자: 글자 모양을 살짝 번지게 + 아래로 5px
-    blur = mask.filter(ImageFilter.GaussianBlur(max(3.0, size * 0.14)))
+    return mask
+
+
+def soft_veil_peak(backdrop: Optional[Image.Image], box: Optional[tuple] = None
+                   ) -> float:
+    """자막 뒤 배경 밝기 → 밴드 알파(0~SOFT_VEIL_MAX).
+
+    배경이 어두우면 0(밴드 없음), 하얀 하늘·창틀처럼 밝으면 최대. `box`는
+    배경 프레임 좌표의 글자 상자 — 없으면 프레임 전체를 본다.
+    """
+    luma = float(SOFT_VEIL_DEFAULT_LUMA)
+    if backdrop is not None:
+        try:
+            im = backdrop.convert("L")
+            if box:
+                x0, y0, x1, y1 = box
+                W, H = im.size
+                x0, x1 = max(0, int(x0)), min(W, max(1, int(x1)))
+                y0, y1 = max(0, int(y0)), min(H, max(1, int(y1)))
+                if x1 - x0 >= 8 and y1 - y0 >= 8:
+                    im = im.crop((x0, y0, x1, y1))
+            luma = float(np.percentile(np.asarray(im, dtype=np.float32), 85))
+        except Exception:
+            luma = float(SOFT_VEIL_DEFAULT_LUMA)
+    t = (luma - SOFT_VEIL_LUMA_LO) / float(SOFT_VEIL_LUMA_HI - SOFT_VEIL_LUMA_LO)
+    return float(SOFT_VEIL_MAX) * max(0.0, min(1.0, t))
+
+
+def _soft_veil(W: int, H: int, center_y: float, sigma: float, peak: float
+               ) -> Optional[Image.Image]:
+    """자막 뒤 옅은 가로 밴드 — 상하 Gaussian 페이드·좌우 페더(사각 경계 없음)."""
+    if peak < 0.5:
+        return None
+    ys = np.arange(H, dtype=np.float32)
+    vy = np.exp(-0.5 * ((ys - center_y) / max(1.0, sigma)) ** 2)
+    xs = np.arange(W, dtype=np.float32)
+    fx = np.clip(np.minimum(xs, W - 1 - xs) / max(1.0, W * SOFT_VEIL_FEATHER) * 3,
+                 0, 1)
+    arr = (peak * vy)[:, None] * fx[None, :]
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.putalpha(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)))
+    return layer
+
+
+def _soft_shadow(mask: Image.Image, size: int, radius: float, alpha: float,
+                 dy: float) -> Image.Image:
+    """글자 모양을 blurs 한 어두운 그림자 층 (아래로 dy만큼 내림)."""
+    H, W = mask.size[1], mask.size[0]
+    blur = mask.filter(ImageFilter.GaussianBlur(max(1.0, radius)))
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    shadow.putalpha(blur.point(lambda v: int(v * alpha)))
-    shadow = shadow.transform(
-        (W, H), Image.AFFINE, (1, 0, 0, 0, 1, -int(round(size * 0.10))))
-    out = Image.alpha_composite(canvas, shadow)
+    shadow.putalpha(blur.point(lambda v: int(round(v * alpha))))
+    off = int(round(dy))
+    if off:
+        shadow = shadow.transform((W, H), Image.AFFINE, (1, 0, 0, 0, 1, -off))
+    return shadow
+
+
+def add_soft_veil(canvas: Image.Image, backdrop: Optional[Image.Image],
+                  top_px: float, block_h: float, size: int, W: int,
+                  pad: int = 0) -> Image.Image:
+    """자막 블록 뒤에 옅은 가로 밴드 한 장 (배경이 밝을 때만).
+
+    블록 전체(본문+서브)에 딱 한 번만 깔아, 여러 줄이어도 겹쳐 진해지지 않는다.
+    """
+    H = canvas.size[1]
+    luma_box = (0, top_px - pad - block_h * 0.35,
+                W, top_px - pad + block_h * 1.35)
+    peak = soft_veil_peak(backdrop, luma_box)
+    center = top_px + block_h / 2
+    sigma = max(size * SOFT_VEIL_SIGMA, block_h * 0.72)
+    veil = _soft_veil(W, H, center, sigma, peak)
+    return Image.alpha_composite(canvas, veil) if veil is not None else canvas
+
+
+def _draw_soft_lines(canvas: Image.Image, lines: Sequence[str], path: str,
+                     size: int, center_y: int, W: int,
+                     *, alpha_scale: float = 1.0) -> Image.Image:
+    """다중 그림자 → 흰 글씨(2px 반투명 외곽선). 밴드는 `add_soft_veil`이 먼저."""
+    H = canvas.size[1]
+    font = ImageFont.truetype(path, size)
+    lh = size * SOFT_LINE_GAP
+    top = center_y - (lh * len(lines)) / 2
+    mask = _soft_text_mask(lines, path, size, top, W, H)
+    out = canvas
+    # ① 다중 블러 그림자 (코어 → 글로우)
+    for radius, alpha, dy in SOFT_SHADOW_LAYERS:
+        out = Image.alpha_composite(
+            out, _soft_shadow(mask, size, size * radius,
+                              alpha * float(alpha_scale), size * dy))
+    # ② 흰 글씨 + 2px 반투명 어두운 외곽선
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dl = ImageDraw.Draw(layer)
     y = top
     for line in lines:
         w = font.getlength(line)
-        # 1px 반투명 외곽선만 둔다 — 밝은 하늘 위에서도 읽히게(굵은 테두리 아님)
         dl.text(((W - w) / 2, y), line, font=font, fill=WHITE + (255,),
-                stroke_width=1, stroke_fill=(0, 0, 0, 110))
+                stroke_width=SOFT_STROKE_W if alpha_scale >= 0.99 else 1,
+                stroke_fill=(0, 0, 0, int(SOFT_STROKE_ALPHA * alpha_scale)))
         y += lh
     return Image.alpha_composite(out, layer)
 
 
 def make_overlay(cut: dict, size: tuple, ratio: str, fonts: tuple,
-                 out_path: str, style: str = "") -> str:
+                 out_path: str, style: str = "",
+                 backdrop: Optional[Image.Image] = None) -> str:
     """컷 자막 PNG. 기본은 v3(얇은 흰 한 줄), `style="v2"`면 레거시.
 
     스타일 결정 순서: style 인자 > cut['caption_style'] > 기본값(v3 soft).
+    `backdrop`은 그 컷의 배경 프레임(RGB) — v3는 이 밝기를 보고 자막 뒤
+    옅은 밴드 세기를 정한다(레거시 v2는 무시).
     """
     st = str(style or cut.get("caption_style") or
              SUBTITLE_STYLE_DEFAULT).lower()
@@ -499,12 +611,14 @@ def make_overlay(cut: dict, size: tuple, ratio: str, fonts: tuple,
         st = SUBTITLE_STYLE_DEFAULT
     if st == "v2":
         return _make_overlay_v2(cut, size, ratio, fonts, out_path)
-    return _make_overlay_soft(cut, size, ratio, fonts, out_path)
+    return _make_overlay_soft(cut, size, ratio, fonts, out_path,
+                              backdrop=backdrop)
 
 
 def _make_overlay_soft(cut: dict, size: tuple, ratio: str, fonts: tuple,
-                       out_path: str) -> str:
-    """v3: 화면 중앙 살짝 위, 얇은 흰 한 줄 + 은은한 그림자 (스크림 없음)."""
+                       out_path: str,
+                       backdrop: Optional[Image.Image] = None) -> str:
+    """v3: 화면 중앙 살짝 위, 얇은 흰 한 줄 + 다중 그림자 + 옅은 밴드."""
     W, H = size
     lay = layout_scale(size, ratio)
     s = lay["s"]
@@ -523,6 +637,7 @@ def _make_overlay_soft(cut: dict, size: tuple, ratio: str, fonts: tuple,
     size_main, lines = _soft_lines(main, path, int(round(max_main * s)),
                                    int(round(main_sz * s)),
                                    max(14, int(round(30 * s))))
+    pad = lay["pad"]
     if sub:
         size_sub, sub_lines = _soft_lines(sub, path, int(round(max_sub * s)),
                                           int(round(sub_sz * s)),
@@ -530,13 +645,18 @@ def _make_overlay_soft(cut: dict, size: tuple, ratio: str, fonts: tuple,
         total_h = size_main * SOFT_LINE_GAP * len(lines) + \
             size_sub * SOFT_LINE_GAP * len(sub_lines)
         top = center_y - int(round(total_h / 2))
-        canvas = _draw_soft_lines(canvas, lines, path, size_main, top,
-                                  W, alpha=SOFT_SHADOW_ALPHA)
+        canvas = add_soft_veil(canvas, backdrop, top, total_h, size_main, W,
+                               pad=pad)
+        canvas = _draw_soft_lines(canvas, lines, path, size_main, top, W)
         canvas = _draw_soft_lines(canvas, sub_lines, path, size_sub,
                                   top + int(round(size_main * SOFT_LINE_GAP
                                                   * len(lines))),
-                                  W, alpha=SOFT_SHADOW_ALPHA * 0.75)
+                                  W, alpha_scale=0.75)
     else:
+        block_h = size_main * SOFT_LINE_GAP * len(lines)
+        canvas = add_soft_veil(canvas, backdrop,
+                               center_y - block_h / 2, block_h, size_main, W,
+                               pad=pad)
         canvas = _draw_soft_lines(canvas, lines, path, size_main, center_y, W)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     canvas.save(out_path, "PNG")
@@ -711,6 +831,7 @@ def build_clip(cut: dict, size: tuple, ratio: str, fonts: tuple,
                            os.path.join(work, f"raw_{index:02d}.mp4"),
                            fps=fps)
         kind = f"ai:{os.path.basename(ai_src)}"
+        backdrop = sample_backdrop(raw, float(cut["dur"]) * 0.5, size)
     else:
         frame = render_frame(_resolve(cut.get("image") or "", images_root),
                              cut, size, grade_strength)
@@ -718,9 +839,10 @@ def build_clip(cut: dict, size: tuple, ratio: str, fonts: tuple,
         raw = _kenburns(frame, cut, size,
                         os.path.join(work, f"kb_{index:02d}.mp4"), fps=fps)
         kind = "kenburns"
+        backdrop = frame
     ov = make_overlay(cut, size, ratio, fonts,
                       os.path.join(work, f"ov_{index:02d}.png"),
-                      style=subtitle_style)
+                      style=subtitle_style, backdrop=backdrop)
     dur = float(cut["dur"])
     st_in = 0.04 if index == 0 else 0.24
     in_d = 0.16 if index == 0 else 0.20
@@ -744,6 +866,28 @@ def build_clip(cut: dict, size: tuple, ratio: str, fonts: tuple,
           "-color_trc", "bt709", "-t", f"{dur:.3f}", out_path],
          what=f"컷 {index + 1} 자막 합성")
     return {"path": out_path, "kind": kind, "overlay": ov, "dur": dur}
+
+
+def sample_backdrop(video: str, at: float, size: tuple
+                    ) -> Optional[Image.Image]:
+    """영상의 한 시점 프레임(배경 밝기 측정용). 실패하면 None."""
+    if not video or not os.path.exists(video):
+        return None
+    fd, tmp = tempfile.mkstemp(prefix="stay_bd_", suffix=".png")
+    os.close(fd)
+    try:
+        _run([ffmpeg_exe(), "-y", "-ss", f"{max(0.0, at):.3f}", "-i", video,
+              "-frames:v", "1", "-vf", f"scale={size[0]}:{size[1]}:force_original_aspect_ratio=increase,"
+              f"crop={size[0]}:{size[1]}", tmp],
+             what="배경 프레임 추출")
+        return Image.open(tmp).convert("RGB")
+    except Exception:
+        return None
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _resolve(path: str, root: str) -> str:

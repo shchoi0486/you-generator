@@ -333,6 +333,17 @@ class TravelVariantsRequest(BaseModel):
     template_body_override: str = ""
 
 
+class StayCaptionRequest(BaseModel):
+    # 숙소 릴스 캡션 v4 — 대본 1안(또는 scenes) + 분석 결과로 초안을 만든다.
+    # LLM을 부르지 않는다(과금 0). 문장 다듬기는 사용자가 한다.
+    analysis: Optional[dict] = None
+    variant: Optional[dict] = None
+    storyboard: Optional[List[dict]] = None
+    trust_point: str = ""      # 솔직한 조건 1줄 (없으면 검사기가 알려 준다)
+    hashtags: Optional[List[str]] = None
+    extra_instructions: str = ""
+
+
 class TravelTemplateRequest(BaseModel):
     template_id: str
     name: str = ""
@@ -1245,6 +1256,26 @@ async def shorts_travel_variants(request: TravelVariantsRequest):
     except Exception as e:
         print(f"[Travel Variants Error] {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/travel/stay-caption")
+async def travel_stay_caption(request: StayCaptionRequest):
+    """숙소 릴스 캡션 v4 초안 + 형식 검사 (LLM 호출 없음, 과금 0).
+
+    2026-12-01 확정 형식: 스토리 훅 1줄 → 산문 2~3문단 → 솔직한 조건 1줄
+    → 해시태그 0~4개 → '아무 댓글이나 남겨주시면 숙소 정보 메시지로
+    보내드릴게요.' LLM으로 더 다듬고 싶으면 응답의 prompt를 그대로 쓰면 된다.
+    """
+    from core.stay_caption import (caption_from_variant, compose_caption_prompt)
+    variant = request.variant or {"scenes": request.storyboard or []}
+    storyboard = request.storyboard or variant.get("scenes") or []
+    out = caption_from_variant(
+        variant, request.analysis,
+        trust_point=request.trust_point, hashtags=request.hashtags)
+    out["prompt"] = compose_caption_prompt(
+        request.analysis, storyboard=storyboard,
+        extra_instructions=request.extra_instructions)
+    return out
 
 
 @app.get("/shorts/travel-templates")
