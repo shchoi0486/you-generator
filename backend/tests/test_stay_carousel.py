@@ -81,5 +81,10 @@ with tempfile.TemporaryDirectory() as td:
     assert st["video"] and pathlib.Path(st["video"]).exists(), st
     assert st["all"][0] == st["video"]
     assert len(st["files"]) == 3
-    assert abs(st["subtitle_audit"][0]["y_pct"] - 9.6) < 1.5, st["subtitle_audit"]
+    assert abs(st["subtitle_audit"][0]["y_pct"] - 32.2) < 3.0, st["subtitle_audit"]
     print("PASS: 1번 영상(4:5) + 카드 세트:", [pathlib.Path(f).name for f in st["all"]])
+
+    # v3 CTA 기본값은 특정 키워드를 요구하지 않는다 (아무 댓글이나)
+    p = sc.cta_card(f"{td}/cta_default.jpg")
+    assert p and pathlib.Path(p).exists()
+    print("PASS: CTA 카드 기본값 (키워드 요구 없이 렌더)")

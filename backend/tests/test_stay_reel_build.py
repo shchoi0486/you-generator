@@ -93,11 +93,28 @@ with tempfile.TemporaryDirectory() as td:
     assert bm < 200, bm
     print("PASS: AI 클립 하단 생성 밴드 크롭")
 
-    # 자막 위치 감사: 훅 12.5%, 본문 68.2%
+    # 자막 위치 감사 (v3 soft): 9:16은 38% 중심 → 잉크 상단 ~37%
     print(res["subtitle_audit"])
-    assert abs(res["subtitle_audit"][0]["y_pct"] - 12.5) < 1.5
-    assert abs(res["subtitle_audit"][1]["y_pct"] - 68.2) < 1.5
-    print("PASS: 자막 위치 고정 (실렌더)")
+    assert abs(res["subtitle_audit"][0]["y_pct"] - 36.6) < 3.0, res["subtitle_audit"]
+    assert abs(res["subtitle_audit"][1]["y_pct"] - 36.6) < 3.0, res["subtitle_audit"]
+    assert res["subtitle_style"] == "soft" and res["output_format"] == "reel"
+    print("PASS: v3 자막 위치 (실렌더, soft)")
+
+    # 훅 컷 자동 교체: 1번(외관·항공) 대신 2번(통창 오션뷰)이 맨 앞으로
+    hooked = sr.build_reel(
+        [dict(cuts[0], shot_ko="리조트 항공 전경"),
+         dict(cuts[1], shot_ko="창가 욕조 통창 오션뷰"),
+         dict(cuts[2], shot_ko="거실 소파")],
+        out_dir=f"{td}/outhook", name="h", size=(180, 320), use_audio=False,
+        use_ai=False)
+    print("hook_plan:", hooked["hook_plan"])
+    assert hooked["hook_plan"]["moved"] is True
+    assert hooked["hook_plan"]["order"][0] == 1
+    assert hooked["cut_keys"][0] == "bath", hooked["cut_keys"]
+    assert hooked["cut_keys"][1] == "hook", hooked["cut_keys"]
+    assert hooked["clips"][0].endswith("clip_01.mp4")
+    assert abs(hooked["subtitle_audit"][0]["y_pct"] - 36.6) < 3.0
+    print("PASS: 첫 1초 컷을 최상급 뷰로 교체")
 
     # 훅 가격 경고: '평일 16만원'은 잡고 '10만원대'는 통과
     assert res["hook_warnings"] == [], res["hook_warnings"]
@@ -114,5 +131,5 @@ with tempfile.TemporaryDirectory() as td:
     rr = subprocess.run([sn.ffmpeg_exe(), "-hide_banner", "-i", r45["video"]],
                         capture_output=True, text=True)
     assert "360x450" in rr.stderr
-    assert abs(r45["subtitle_audit"][0]["y_pct"] - 9.6) < 1.5
+    assert abs(r45["subtitle_audit"][0]["y_pct"] - 32.2) < 3.0, r45["subtitle_audit"]
     print("PASS: 4:5 조립")

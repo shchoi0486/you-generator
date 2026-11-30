@@ -132,8 +132,8 @@ b30x = tp.length_block(30, 4.5, False)
 assert "팁" not in b30x
 print("PASS: 템플릿 4종 구어체·댓글CTA·무이모지 정상")
 
-# 자막 규칙: 상단 밴드용 짧은 한 줄 + 빈 내레이션 가드
-assert "상단 밴드" in tp.OUTPUT_PROMPT and "빈 문자열 금지" in tp.OUTPUT_PROMPT
+# 자막 규칙(v3): 화면 자막은 얇은 한 줄 + 빈 내레이션 가드
+assert "24자 이내, 두 줄 금지" in tp.OUTPUT_PROMPT and "빈 문자열 금지" in tp.OUTPUT_PROMPT
 _v = {"storyboard": [
     {"section": "HOOK", "speaker": "나레이터",
      "narration_ko": "", "subtitle_ko": "오션뷰 테라스",
