@@ -32,6 +32,12 @@ DEFAULT_BGM_VOLUME = 0.24
 NARRATION_OFFSET = 0.30
 HOOK_OFFSET = 0.22
 
+#: 컷 i 목소리 끝과 컷 i+1 목소리 시작 사이에 반드시 남길 여백(초).
+#: 0이면 말이 끊긴 듯 붙고, 이 값이 있으면 숨 쉴 틈이 생긴다.
+NARRATION_MARGIN = 0.25
+#: 마지막 컷 목소리가 영상 끝보다 먼저 끝나야 하는 여백(초).
+NARRATION_TAIL = 0.30
+
 #: 바로 쓸 수 있는 상업 이용 허용 밝은 BGM 후보 (라이선스 메모 포함).
 BGM_LIBRARY = (
     {"title": "Rhythms of the Tides (LP-Studio-music)", "source": "Pixabay",
@@ -93,13 +99,132 @@ def total_duration(durations: Sequence[float],
     return round(sum(float(d) for d in durations) - float(transition) * (n - 1), 3)
 
 
+def wav_seconds(path: str) -> float:
+    """wav 파일 길이(초). 못 읽으면 0.0 (TTS wav는 항상 PCM wav다)."""
+    if not path or not os.path.exists(path):
+        return 0.0
+    try:
+        import wave
+
+        with wave.open(path, "rb") as w:
+            rate = float(w.getframerate() or 0)
+            return round(w.getnframes() / rate, 4) if rate else 0.0
+    except Exception:
+        return 0.0
+
+
+def narration_timetable(cut_wavs: Sequence[str],
+                        durations: Sequence[float], *,
+                        transition: float = DEFAULT_TRANSITION,
+                        offset: float = NARRATION_OFFSET,
+                        hook_offset: float = HOOK_OFFSET,
+                        wav_lengths: Optional[Sequence[float]] = None
+                        ) -> list[dict]:
+    """컷별 목소리 배치표 — 각 목소리의 시작·끝과 다음 목소리 시작.
+
+    `overlap`이 0보다 크면 두 컷의 목소리가 동시에 난다는 뜻이다.
+    렌더 결과를 수치로 검증할 때 이 표를 그대로 쓴다(겹침 0건 확인).
+    """
+    durs = [float(d) for d in durations]
+    starts = cut_starts(durs, transition)
+    total = total_duration(durs, transition)
+    rows: list[dict] = []
+    n = len(durs)
+    for i, wav in enumerate(cut_wavs):
+        lead = hook_offset if i == 0 else offset
+        if wav_lengths is not None and i < len(wav_lengths):
+            length = float(wav_lengths[i] or 0.0)
+        else:
+            length = wav_seconds(wav or "")
+        voice_start = round(starts[i] + lead, 3) if i < n else 0.0
+        voice_end = round(voice_start + length, 3)
+        if i + 1 < n:
+            limit = round(starts[i + 1] + (hook_offset if i + 1 == 0 else offset), 3)
+            limit_kind = "next_voice"
+        else:
+            limit = round(total, 3)
+            limit_kind = "reel_end"
+        gap = round(limit - voice_end, 3)
+        rows.append({
+            "cut": i + 1,
+            "wav": os.path.basename(wav) if wav else "",
+            "dur": round(durs[i], 3) if i < n else 0.0,
+            "start": round(starts[i], 3) if i < n else 0.0,
+            "lead": lead,
+            "wav_sec": round(length, 3),
+            "voice_start": voice_start,
+            "voice_end": voice_end,
+            "limit": limit,
+            "limit_kind": limit_kind,
+            "gap": gap,
+            "overlap": round(max(0.0, -gap), 3) if limit_kind == "next_voice"
+            else 0.0,
+            "truncated": round(max(0.0, -gap), 3) if limit_kind == "reel_end"
+            else 0.0,
+        })
+    return rows
+
+
+def overlap_count(rows: Sequence[dict]) -> int:
+    """배치표에서 목소리가 겹치는 컷 수 (0이어야 정상)."""
+    return sum(1 for r in rows if float(r.get("overlap") or 0.0) > 0.001)
+
+
+def fit_durations_to_narration(tts_secs: Sequence[float],
+                               base_durs: Sequence[float], *,
+                               transition: float = DEFAULT_TRANSITION,
+                               offset: float = NARRATION_OFFSET,
+                               hook_offset: float = HOOK_OFFSET,
+                               margin: float = NARRATION_MARGIN,
+                               tail: float = NARRATION_TAIL) -> dict:
+    """컷 길이를 목소리 길이에 맞춰 늘린다 (줄이지는 않는다).
+
+    왜 필요한가
+    -----------
+    컷 길이가 3.0초로 고정인데 목소리가 4.7초면, 다음 컷 목소리(컷 시작
+    -transition +lead)가 앞 컷 목소리가 끝나기 전에 시작해 두 목소리가
+    겹쳐 들린다. 컷 i 길이를
+
+        tts_i + lead_i + transition + margin   (마지막 컷은 + tail)
+
+    이상으로 잡으면 컷 i 목소리가 컷 i+1 목소리보다 항상 margin 이상 먼저
+    끝난다. xfade transition·lead가 바뀌어도 이 식은 그대로 성립한다.
+
+    반환: {durations, required, base, extended(늘어난 컷 번호)}
+    """
+    base = [float(d) for d in base_durs]
+    tts = [float(t or 0.0) for t in tts_secs]
+    n = len(base)
+    durs, required, extended = list(base), [], []
+    for i in range(n):
+        t = tts[i] if i < len(tts) else 0.0
+        lead = hook_offset if i == 0 else offset
+        need = (t + lead + tail) if i == n - 1 else \
+            (t + lead + float(transition) + float(margin))
+        need = round(need, 3)
+        required.append(need)
+        if need > durs[i] + 0.001:
+            durs[i] = need
+            if t > 0.0:
+                extended.append(i + 1)
+    return {"durations": durs, "required": required, "base": base,
+            "extended": extended}
+
+
 def build_narration_track(cut_wavs: Sequence[str], durations: Sequence[float],
                           out_path: str, *,
                           transition: float = DEFAULT_TRANSITION,
                           offset: float = NARRATION_OFFSET,
                           hook_offset: float = HOOK_OFFSET,
-                          sample_rate: int = 48000) -> str:
-    """컷별 wav를 시작 시각에 맞춰 한 트랙으로 (빈 컷은 건너뛴다)."""
+                          sample_rate: int = 48000,
+                          plan_out: Optional[list] = None) -> str:
+    """컷별 wav를 시작 시각에 맞춰 한 트랙으로 (빈 컷은 건너뛴다).
+
+    안전장치: 어떤 경우에도 컷 i 목소리가 컷 i+1 목소리 시작 시각을 넘어
+    겹치지 않도록 배치표(`narration_timetable`)를 먼저 계산하고, 넘치는
+    wav는 그 지점에서 잘라 낸다(영상 쪽 컷 길이를 늘리는 것이 1차 방어,
+    이건 마지막 방어선이다). 잘린 사실은 plan_out/로그로 남긴다.
+    """
     durs = [float(d) for d in durations]
     total = total_duration(durs, transition)
     starts = cut_starts(durs, transition)
@@ -107,13 +232,26 @@ def build_narration_track(cut_wavs: Sequence[str], durations: Sequence[float],
               if w and os.path.exists(w)]
     if not usable:
         raise AudioMixError("내레이션 wav가 없습니다.")
+    plan = narration_timetable(cut_wavs, durs, transition=transition,
+                               offset=offset, hook_offset=hook_offset)
+    if plan_out is not None:
+        plan_out.extend(plan)
     ins, filters, labels = [], [], []
     for k, (i, wav) in enumerate(usable):
         ins += ["-i", wav]
         lead = hook_offset if i == 0 else offset
         delay = int(round((starts[i] + lead) * 1000))
-        filters.append(f"[{k}:a]aresample={sample_rate},"
-                       f"adelay={delay}|{delay}[n{k}]")
+        row = plan[i] if i < len(plan) else {}
+        length = float(row.get("wav_sec") or wav_seconds(wav))
+        over = float(row.get("overlap") or 0.0)
+        steps = [f"aresample={sample_rate}"]
+        if over > 0.0:
+            keep = max(0.05, length - over - 0.02)
+            steps.append(f"atrim=0:{keep:.3f}")
+            print(f"  ⚠ 컷 {i + 1} 목소리가 {over:.2f}s 겹칠 수 있어 "
+                  f"{length:.2f}s → {keep:.2f}s로 잘랐습니다")
+        steps.append(f"adelay={delay}|{delay}")
+        filters.append(f"[{k}:a]" + ",".join(steps) + f"[n{k}]")
         labels.append(f"[n{k}]")
     fc = ";".join(filters) + ";" + "".join(labels) + \
         f"amix=inputs={len(labels)}:normalize=0:dropout_transition=0," \
@@ -226,8 +364,10 @@ def build_audio(cut_wavs: Optional[Sequence[str]], durations: Sequence[float],
     has_bgm = bool(bgm_path and os.path.exists(bgm_path))
     narr_path = os.path.join(work, "narration.wav")
     bgm_w = os.path.join(work, "bgm.wav")
+    plan: list[dict] = []
     if has_narr:
-        build_narration_track(cut_wavs, durs, narr_path, transition=transition)
+        build_narration_track(cut_wavs, durs, narr_path, transition=transition,
+                              plan_out=plan)
     if has_bgm:
         # 목소리가 없으면 BGM을 조금 더 올린다 (0.24는 말소리 사이 볼륨)
         vol = float(bgm_volume) if has_narr else max(0.32, float(bgm_volume) * 1.7)
@@ -243,10 +383,13 @@ def build_audio(cut_wavs: Optional[Sequence[str]], durations: Sequence[float],
         mode = "bgm"
     else:
         return {"audio": "", "mode": "none", "narration": "", "bgm": "",
-                "total": total}
+                "total": total, "narration_plan": plan,
+                "narration_overlaps": overlap_count(plan)}
     return {"audio": out_path, "mode": mode,
             "narration": narr_path if has_narr else "",
-            "bgm": bgm_w if has_bgm else "", "total": total}
+            "bgm": bgm_w if has_bgm else "", "total": total,
+            "narration_plan": plan,
+            "narration_overlaps": overlap_count(plan)}
 
 
 def mux(video_path: str, audio_path: str, out_path: str) -> str:

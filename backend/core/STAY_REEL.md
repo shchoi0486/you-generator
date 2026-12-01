@@ -49,6 +49,12 @@
    `ai_cb`(0~0.2)로 잘라내고 1080p로 업스케일(CRF16).
 5. **내레이션** — `cut["spoken"]`(없으면 자막)으로 TTS. 앞뒤 무음 제거 후
    `컷 길이 = 앞여백 0.30 + 말소리 + 뒤여백 0.45`(2.4~6.5초 클램프).
+   목소리 wav가 주어지면 `build_reel`이 컷 길이를
+   `말소리 + lead + transition(0.22) + margin(0.25)` **이상으로 늘려**
+   다음 컷 목소리와 겹치지 않게 한다(마지막 컷은 `+ tail 0.30`).
+   AI 클립이 늘어난 길이보다 짧으면 마지막 프레임을 hold(`tpad`)해 채운다.
+   `build_narration_track`은 마지막 안전장치로 배치표(`narration_timetable`)를
+   계산해 넘칠 목소리를 컷 경계에서 자르고, `overlap_count()==0`을 보장한다.
 6. **자막** — 컷별 PNG. v3는 스크림 없이 얇은 흰 한 줄 + 다중 블러 그림자
    + 2px 반투명 외곽선. 블록 중심 9:16 38% / 4:5 34% (상단은 항상 15% 아래).
    배경 프레임(`backdrop`)을 받으면 자막 상자 뒤 밝기(p85)를 재서 밝을 때만
@@ -80,7 +86,7 @@ python -m core.stay_carousel --config reel.json --out ./out_carousel
 
 | 엔드포인트 | 요청 | 반환 |
 |---|---|---|
-| `POST /travel/build-reel` | `TravelReelRequest` (`subtitle_style`, `auto_hook` 포함) | `/exports/...` 영상·클립 경로, `subtitle_audit`, `hook_plan`, `hook_warnings`, `audio_mode` |
+| `POST /travel/build-reel` | `TravelReelRequest` (`subtitle_style`, `auto_hook` 포함) | `/exports/...` 영상·클립 경로, `subtitle_audit`, `hook_plan`, `hook_warnings`, `audio_mode`, `narration_plan`(컷별 목소리 배치표)·`narration_overlaps`(0이어야 정상) |
 | `POST /travel/build-carousel` | `TravelCarouselRequest` | 1번 영상 + 카드 경로, `leaks`(비노출 점검) |
 | `POST /travel/stay-caption` | `StayCaptionRequest`(`analysis`, `variant`/`storyboard`, `trust_point`, `hashtags`) | 캡션 v4 초안 `text` + `issues`(검사) + LLM용 `prompt` (LLM 호출 없음) |
 | `GET /travel/bgm-library` | — | 상업 이용 허용 BGM 후보 + 라이선스 메모 |
@@ -158,6 +164,7 @@ python tests/test_stay_share_url.py     # 공유 URL 파싱
 python tests/test_stay_grade.py         # 색보정·인페인팅
 python tests/test_stay_narration.py     # 길이 맞춤·대본·가격 규칙
 python tests/test_stay_audio_mix.py     # 덕킹 믹스 실렌더
+python tests/test_stay_audio_narration_fit.py  # 컷 길이 자동 연장·목소리 겹침 0건(수치+FFT)
 python tests/test_stay_parser.py        # 기존 숙소 파서 회귀
 python tests/test_stay_caption.py       # 캡션 v4: 형식·금지어·CTA·해시태그 검사
 python tests/test_travel_variants.py    # 3안 생성·템플릿·프롬프트 (LLM 키 없으면 마지막 1건만 실패)

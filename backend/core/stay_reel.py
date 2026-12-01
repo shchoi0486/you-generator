@@ -771,8 +771,14 @@ def prep_ai_clip(src: str, cut: dict, size: tuple, out_path: str, *,
     eq = cut.get("ai_eq") or default_eq
     cb = max(0.0, min(0.2, float(cut.get("ai_cb") or 0.0)))
     H2 = int(round(H * (1 + cb)))
+    # AI 클립이 요구 길이보다 짧으면 마지막 프레임을 붙여 늘린다.
+    # (목소리 길이에 맞춰 컷을 늘리면 5초짜리 클립이 모자랄 수 있다.
+    #  이 처리가 없으면 컷이 짧게 끝나 xfade 타임라인이 어긋난다.)
+    hold = max(0.0, dur - max(0.0, total - ss))
+    tpad = f"tpad=stop_mode=clone:stop_duration={hold + 0.10:.3f}," \
+        if hold > 0.01 else ""
     vf = (f"{eq},scale={W}:{H2}:force_original_aspect_ratio=increase:"
-          f"flags=lanczos,crop={W}:{H}:0:0,setsar=1,fps={fps},"
+          f"flags=lanczos,crop={W}:{H}:0:0,setsar=1,fps={fps},{tpad}"
           f"unsharp=5:5:{UNSHARP_AI}:5:5:0.0,"
           "scale=in_range=full:out_range=tv,format=yuv420p")
     cmd = [ffmpeg_exe(), "-y"]
@@ -1008,6 +1014,24 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str,
         for c, d in zip(norm, durations):
             c["dur"] = max(0.6, float(d))
     durs = [c["dur"] for c in norm]
+    # ── 목소리가 컷을 넘어 겹치지 않게 컷 길이를 자동 연장 ──────────
+    # 2026-12-01 버그: 컷 3.0초 고정 + TTS 4.72초 → 다음 컷 목소리와
+    # 1.86초 겹침. 목소리 wav가 있으면 컷 길이를
+    #   tts + lead + transition + margin(마지막 컷은 tail)
+    # 이상으로 늘린다(줄이지는 않는다).
+    narration_fit = None
+    if narration_wavs and len(narration_wavs) == len(norm):
+        fit = sa.fit_durations_to_narration(
+            [sa.wav_seconds(w or "") for w in narration_wavs], durs,
+            transition=transition)
+        narration_fit = fit
+        if fit["extended"]:
+            print(f"  ↪ 목소리 길이에 맞춰 컷 연장: {fit['extended']} "
+                  f"→ 총 {total_duration(fit['durations'], transition):.2f}s "
+                  f"(연장 전 {total_duration(durs, transition):.2f}s)")
+            for c, d in zip(norm, fit["durations"]):
+                c["dur"] = d
+            durs = [c["dur"] for c in norm]
     # 훅에는 요일·정확한 금액을 깔지 않는다('10만원대'만) — 궁금증 유지.
     # 2026-11-30 피드백: '평일 16만원'보다 '10만원대'가 더 궁금하게 만든다.
     hook_warnings: list[dict] = []
@@ -1091,6 +1115,9 @@ def build_reel(cuts: Sequence[dict], *, out_dir: str,
         "hook_plan": hook_plan,
         "subtitle_style": subtitle_style,
         "output_format": OUTPUT_FORMAT,
+        "narration_fit": narration_fit,
+        "narration_plan": audio_res.get("narration_plan", []),
+        "narration_overlaps": audio_res.get("narration_overlaps", 0),
     }
 
 
@@ -1107,6 +1134,7 @@ def build_reel_with_tts(cuts: Sequence[dict], *, out_dir: str,
     norm = [normalize_cut(c, i) for i, c in enumerate(cuts)]
     tts_dir = tts_dir or os.path.join(out_dir, "tts")
     lines = sn.lines_from_cuts(norm)
+    result = None
     try:
         result = sn.synthesize(lines, tts_dir, voice=voice or sn.DEFAULT_VOICE,
                                durations=[float(c["dur"]) for c in norm])
@@ -1119,6 +1147,17 @@ def build_reel_with_tts(cuts: Sequence[dict], *, out_dir: str,
     out = build_reel(norm, out_dir=out_dir, ratio=ratio, durations=durs,
                      narration_wavs=wavs, **kw)
     out["narration"] = {"wavs": wavs, "durations": durs}
+    # narration.json의 total_dur는 처음 잡은 컷 길이다 — 실제로 조립된
+    # (목소리에 맞춰 늘어난) 길이로 고쳐 쓴다. 안 고치면 다음 렌더가
+    # 짧은 길이를 다시 집어 같은 겸침 버그가 재발한다.
+    if wavs and result and out.get("durations"):
+        try:
+            sn.write_info(result["items"], tts_dir,
+                          voice=voice or sn.DEFAULT_VOICE,
+                          total_dur=out.get("total"))
+            out["narration"]["durations"] = list(out["durations"])
+        except Exception as e:  # 기록 실패가 렌더를 막지는 않는다
+            print(f"  내레이션 기록 갱신 생략: {e}")
     return out
 
 
@@ -1215,7 +1254,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(json.dumps({k: res[k] for k in
                       ("video", "silent", "audio", "audio_mode", "total",
                        "ratio", "durations", "subtitle_audit",
-                       "hook_plan", "subtitle_style", "output_format")},
+                       "hook_plan", "subtitle_style", "output_format",
+                       "narration_overlaps", "narration_plan")},
                      ensure_ascii=False, indent=2))
     return 0
 
